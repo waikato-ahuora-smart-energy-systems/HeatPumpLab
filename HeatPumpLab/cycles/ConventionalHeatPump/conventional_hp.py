@@ -74,6 +74,12 @@ state, and the subcooler outlet fixes the
 valve. Results are per kg of refrigerant, plus absolute flows and duties when the compressor curve
 has a displacement (or when ``Q_heat_kW`` scales the cycle).
 
+System size (``n_compressors``, ``steam_duty_kW``, ``swept_volume_m3h``): the system is a whole number of
+identical compressors, each with its own share of the exchangers, so the cycle (per kg and per compressor) is the
+same and every flow and duty scales with the count. By default one compressor. Sized by steam duty or by total swept
+volume (at the compressor speed), the count is the target over one compressor's value, rounded up; the report gives
+the count and the delivered steam duty and swept volume.
+
 Units follow HeatPumpLab: MPa, degC, kJ/kg, kg/m3, kg/s, kW.
 """
 from __future__ import annotations
@@ -163,6 +169,12 @@ class ConventionalHPConfig:
     cond_basis: str = "dew"
     subcooler_heat_useful: bool = True   # count the subcooler duty as delivered heat
     Q_heat_kW: float | None = None   # scale a size-less cycle to this heat output
+    # System size, as a whole number of identical compressors (each with its own share of the exchangers, so the
+    # exchanger heat-loss UAs and pressure-loss coefficients are per compressor); see ``size_system``. At most one of
+    # steam_duty_kW and swept_volume_m3h; either overrides n_compressors with the count that meets it, rounded up.
+    n_compressors: int = 1
+    steam_duty_kW: float | None = None     # steam duty to meet (all steam levels), kW
+    swept_volume_m3h: float | None = None  # total swept volume to meet, at the compressor speed, m3/h
     dP_crit_min: float = 0.0         # MPa, minimum clearance of P_H below the critical pressure
     # Refrigerant pressure-loss coefficients: dP [kPa] = K (V [m3/h])^1.8, V at the mean specific volume of each
     # exchanger's inlet and outlet. Exits are pinned (condenser bubble point, evaporator dew point), so the
@@ -258,6 +270,58 @@ _STATE_KEYS = ("T", "P", "h", "s", "D", "q", "phase")
 
 def _state(d: dict) -> dict:
     return {k: d.get(k) for k in _STATE_KEYS}
+
+
+SIZE_TOL = 1e-9      # relative: a target within this of a whole multiple needs no extra compressor
+
+
+def _scales_with_size(key: str) -> bool:
+    """Report entries that are totals over the compressors (flows and duties); the exchanger mean volume flows
+    (``Vmean_*``, for the pressure drops) stay per compressor, as do the UAs."""
+    return key.endswith(("_kW", "_kgs", "_m3h")) and not key.startswith("Vmean_")
+
+
+def compressor_count(target: float, per_compressor: float) -> int:
+    """Whole number of compressors that meets ``target``, rounded up (at least one)."""
+    if not per_compressor > 0:
+        raise ValueError("one compressor delivers nothing to size on")
+    return max(1, math.ceil(target / per_compressor * (1 - SIZE_TOL)))
+
+
+def size_system(c: "ConventionalHPConfig", report: dict) -> tuple[dict | None, str | None]:
+    """Scale a one-compressor report to the system size; returns (report, None) or (None, failure message)."""
+    duty, swept = c.steam_duty_kW, c.swept_volume_m3h
+    if duty is not None and swept is not None:
+        return None, "size by steam duty or by swept volume, not both"
+    target = duty if duty is not None else swept
+    sizing = "steam_duty" if duty is not None else "swept_volume" if swept is not None else "compressors"
+    if sizing != "compressors" and report.get("m_dot_kgs") is None:
+        return None, "sizing by steam duty or swept volume needs a sized compressor (displacement)"
+    if sizing != "compressors" and report.get("sized_by") == "Q_heat_kW":
+        return None, "sizing by steam duty or swept volume needs a compressor with a displacement, not Q_heat_kW"
+    if target is not None and not (math.isfinite(target) and target > 0):
+        return None, f"the {'steam duty' if duty is not None else 'swept volume'} to meet must be above zero"
+    steam1 = report.get("Q_cond_kW")
+    steam1 = None if steam1 is None else steam1 + (report.get("Q_steam2_kW") or 0.0)
+    if sizing == "steam_duty":
+        if not (steam1 and steam1 > 0):
+            return None, "one compressor raises no steam to size on"
+        n = compressor_count(duty, steam1)
+    elif sizing == "swept_volume":
+        if not report.get("swept_volume_m3h"):
+            return None, "this compressor curve has no swept volume to size on"
+        n = compressor_count(swept, report["swept_volume_m3h"])
+    else:
+        n = int(c.n_compressors)
+        if n < 1 or n != c.n_compressors:
+            return None, "n_compressors must be a whole number, at least 1"
+        if n > 1 and report.get("sized_by") == "Q_heat_kW":
+            return None, "n_compressors needs a compressor with a displacement, not Q_heat_kW"
+    out = {k: (v * n if _scales_with_size(k) and isinstance(v, (int, float)) and not isinstance(v, bool) else v)
+           for k, v in report.items()}
+    out.update(sizing=sizing, n_compressors=n, size_target=target,
+               steam_duty_kW=None if steam1 is None else steam1 * n)
+    return out, None
 
 
 # ----------------------------------------------------------------------------------------
@@ -453,6 +517,16 @@ class ConventionalHeatPump:
         return self._solve()
 
     def _solve(self) -> ConventionalHPResult:
+        res = self._solve_unit()
+        if not res.success:
+            return res
+        report, msg = size_system(self.c, res.report)
+        if report is None:
+            return ConventionalHPResult(False, msg, P_H=res.P_H, P_L=res.P_L, warnings=res.warnings)
+        return replace(res, report=report)
+
+    def _solve_unit(self) -> ConventionalHPResult:
+        """One compressor (or the Q_heat_kW scaling of a size-less cycle)."""
         # Sized by Q_heat_kW, the mass flow is only known after the cycle; the preheat share's condenser loss
         # per kg needs it, so re-solve with the last mass flow until it settles.
         self._m_dot_hint = None
@@ -758,6 +832,8 @@ class ConventionalHeatPump:
                 density_ratio=None if win is None else win["ratio"],
                 density_ratio_beyond=0.0 if win is None or win["inside"] else win["ratio_beyond"])
             swept = getattr(compressor, "swept_volume_m3h", None)
+            # one compressor, at its speed (a fixed-speed curve: its displacement)
+            report["swept_volume_m3h"] = (swept if swept is not None else getattr(compressor, "displacement_m3h", None)) or None
             report["w_swept_kJm3"] = (comp.m_dot * w_el / (swept / 3600.0)
                                       if comp.m_dot is not None and swept else None)
             # mechanical limits (seals, materials, motor) on the real cycle: flagged, not enforced
