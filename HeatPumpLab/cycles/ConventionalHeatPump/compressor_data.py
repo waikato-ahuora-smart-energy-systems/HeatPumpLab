@@ -20,6 +20,10 @@ Basis and assumptions:
   working fluid's own (to, tc).
 - The swept volume is not in the workbook. At 50 Hz (1450 rpm): Recip-S 13.42 m3/h, Recip-M
   56.25 m3/h and Recip-L 151.6 m3/h, from the manufacturer's published data.
+
+Seventeen larger catalogue sizes (Recip-42.81 to Recip-244.78, named by m3/h at 50 Hz) are at the end: catalogue
+displacements and limits, with the efficiency fits of the nearest Recip map assumed (no efficiency map is published);
+see ``recip_scaled``.
 """
 from __future__ import annotations
 
@@ -115,3 +119,84 @@ def recip_r600a(model: str = "Recip-M", displacement_m3h: float | None | str = "
 def recip_models() -> list[str]:
     """Compressors in the R600a workbook, smallest first."""
     return sorted(R600A_COEFFICIENTS, key=lambda m: DISPLACEMENT_50HZ_M3H[m])
+
+
+
+# ----------------------------------------------------------------------------------------
+# More sizes: catalogue displacements on the nearest R600a map
+# ----------------------------------------------------------------------------------------
+# A manufacturer's semi-hermetic reciprocating range for hydrocarbons (R290, R600, R600a), catalogue data fetched
+# 2026-11-30, named here by swept volume ("Recip-<m3/h at 50 Hz>"). Per model: group (cylinders and stroke),
+# displacement at 50 and 60 Hz (m3/h), cylinders, bore and stroke (mm) and maximum absorbed power at 50 Hz (kW).
+# The catalogue gives a 30-70 Hz frequency range and a discharge temperature kept below 160 C. The speed is not
+# stated; cylinders x bore x stroke at 1450 rpm (a 4-pole motor at 50 Hz, as for the R600a maps) gives the 50 Hz
+# displacement. The application envelope is not published.
+#
+# ASSUMPTION: no efficiency map is published for these models. Each takes the R600a fits of the Recip map
+# nearest in swept volume (``scaled_base``: isentropic and volumetric efficiency, window, density basis) with its own
+# displacement, so mass flow, duties and power scale with the displacement at that map's efficiencies.
+SCALED_T_DIS_MAX = 160.0        # C, catalogue maximum discharge temperature
+
+# model: (group, displacement 50 Hz m3/h, displacement 60 Hz m3/h, cylinders, bore mm, stroke mm,
+#         maximum absorbed power 50 Hz kW)
+SCALED_DATA = {
+    "Recip-42.81": ("4 cyl · 45 mm", 42.81, 51.38, 4, 59, 45, 20.0),
+    "Recip-48.82": ("4 cyl · 45 mm", 48.82, 58.58, 4, 63, 45, 23.0),
+    "Recip-56.87": ("4 cyl · 45 mm", 56.87, 68.25, 4, 68, 45, 27.0),
+    "Recip-63.76": ("4 cyl · 45 mm", 63.76, 76.51, 4, 72, 45, 27.0),
+    "Recip-75.83": ("4 cyl · 60 mm", 75.83, 91.00, 4, 68, 60, 33.0),
+    "Recip-85.01": ("4 cyl · 60 mm", 85.01, 102.01, 4, 72, 60, 35.0),
+    "Recip-92.25": ("4 cyl · 60 mm", 92.25, 110.70, 4, 75, 60, 35.0),
+    "Recip-102.35": ("4 cyl · 60 mm", 102.35, 122.82, 4, 79, 60, 35.0),
+    "Recip-113.74": ("6 cyl · 60 mm", 113.74, 136.49, 6, 68, 60, 46.0),
+    "Recip-127.52": ("6 cyl · 60 mm", 127.52, 153.02, 6, 72, 60, 57.0),
+    "Recip-138.37": ("6 cyl · 60 mm", 138.37, 166.04, 6, 75, 60, 57.0),
+    "Recip-153.52": ("6 cyl · 60 mm", 153.52, 184.22, 6, 79, 60, 57.0),
+    "Recip-164.30": ("8 cyl · 65 mm", 164.30, 197.16, 8, 68, 65, 69.0),
+    "Recip-184.19": ("8 cyl · 65 mm", 184.19, 221.03, 8, 72, 65, 86.0),
+    "Recip-199.86": ("8 cyl · 65 mm", 199.86, 239.83, 8, 75, 65, 86.0),
+    "Recip-221.75": ("8 cyl · 65 mm", 221.75, 266.10, 8, 79, 65, 86.0),
+    "Recip-244.78": ("8 cyl · 65 mm", 244.78, 293.74, 8, 83, 65, 99.0),
+}
+SCALED_DISPLACEMENT_50HZ_M3H = {m: d[1] for m, d in SCALED_DATA.items()}
+
+
+def scaled_base(model: str) -> str:
+    """The R600a map (Recip-S, -M or -L) nearest in 50 Hz swept volume to a catalogue size."""
+    disp = SCALED_DISPLACEMENT_50HZ_M3H[model]
+    return min(recip_models(), key=lambda m: abs(DISPLACEMENT_50HZ_M3H[m] - disp))
+
+
+def scaled_limits(model: str) -> dict:
+    """Mechanical limits: discharge temperature (catalogue) and electrical work per swept volume from the maximum
+    absorbed power over the 50 Hz displacement (catalogue); the pressures are those of the base map's window (assumed)."""
+    _, disp, _, _, _, _, p_max = SCALED_DATA[model]
+    return dict(R600A_LIMITS[scaled_base(model)], T_dis_max=SCALED_T_DIS_MAX,
+                w_swept_max_kJm3=round(p_max / disp * 3600.0, 1))
+
+
+def recip_scaled(model: str = "Recip-75.83", displacement_m3h: float | None | str = "50Hz",
+                 basis: str = "density", **kwargs) -> EfficiencyMap:
+    """Efficiency map for a catalogue size in ``SCALED_DATA``: the R600a fits of the nearest Recip map (an
+    assumption, see above) with the model's own displacement and limits. Arguments as ``recip_r600a``."""
+    if model not in SCALED_DATA:
+        raise KeyError(f"unknown compressor '{model}'; available: {scaled_models()}")
+    if displacement_m3h == "50Hz":
+        displacement_m3h = SCALED_DISPLACEMENT_50HZ_M3H[model]
+    return recip_r600a(scaled_base(model), displacement_m3h=displacement_m3h, basis=basis,
+                       **(dict(name=model, limits=scaled_limits(model)) | kwargs))
+
+
+def scaled_models() -> list[str]:
+    """Catalogue sizes on the nearest R600a map, smallest first."""
+    return sorted(SCALED_DATA, key=lambda m: SCALED_DISPLACEMENT_50HZ_M3H[m])
+
+
+def compressor_models() -> list[str]:
+    """Every compressor ``compressor_map`` knows: the R600a maps, then the scaled sizes, each smallest first."""
+    return recip_models() + scaled_models()
+
+
+def compressor_map(model: str = "Recip-M", **kwargs) -> EfficiencyMap:
+    """Efficiency map for any compressor in ``compressor_models`` (``recip_r600a`` or ``recip_scaled``)."""
+    return (recip_scaled if model in SCALED_DATA else recip_r600a)(model, **kwargs)

@@ -371,7 +371,7 @@ class CoolPropFluid {
 }
 
 /* ---------------------------------------------------------------- state */
-const COMPRESSORS = Object.keys(SGHP.COEFFS);          // R600a maps, smallest first
+const COMPRESSORS = [...SGHP.MODELS].sort((a, b) => SGHP.displacement50(a) - SGHP.displacement50(b));   // by swept volume
 let COMPRESSOR = SGHP.compressorMap("Recip-M");
 const STATES = [["evap_out", "1e", "Evaporator outlet"], ["suction", "1", "Compressor suction (IHX out)"], ["discharge", "2", "Compressor discharge"],
   ["cond_dew", "2d", "Condenser dew point"], ["cond_out", "3", "Condenser outlet"], ["steam2_out", "3s", "Second steam generator outlet"], ["subcool_out", "4", "Subcooler outlet"],
@@ -410,7 +410,7 @@ function fluidMaps(fl, sh) {
   const [lo, hi] = curve.T_range, ax = (a, b) => { const out = []; for (let t = Math.max(a, Math.ceil(lo)); t <= Math.min(b, hi); t += 2) out.push(t); return out; };
   return { eff: SGHP.fluidGrid(COMPRESSOR, ax(a0, a1), ax(b0, b1), curve, suction), envelope: env, mapSH: sh };
 }
-const M = { backend: "CoolProp", compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, rated_Hz: 50, rated_rpm: 1450,
+const M = { backend: "CoolProp", compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, efficiency_from: COMPRESSOR.efficiency_from, rated_Hz: 50, rated_rpm: 1450,
   efficiency_basis: "electrical", loss_dT_basis: "mean", T_ambient: 15, design: "55|120" };
 const LIVE = { fluid: null, fluidMeta: { dome: { liq: [], vap: [] }, UA_kWK: 0 }, result: null, map: {}, mapKey: "", mapRunning: false };
 const F = () => LIVE.fluidMeta;
@@ -499,7 +499,7 @@ function sizeOut(c) {
   const out = $("size-out");
   if (!c || !c.ok) { out.textContent = ""; return; }
   const r = c.r, n = r.n_compressors;
-  out.textContent = `${n} × ${M.compressor}: ${fmt(r.steam_duty_kW, 1)} kW steam, ${fmt(r.swept_volume_m3h, 1)} m³/h swept`
+  out.textContent = `${n} × ${M.displacement_m3h} m³/h compressor${n > 1 ? "s" : ""}: ${fmt(r.steam_duty_kW, 1)} kW steam, ${fmt(r.swept_volume_m3h, 1)} m³/h swept`
     + (r.sizing === "steam_duty" ? ` (for ${fmt(r.size_target, 1)} kW)` : r.sizing === "swept_volume" ? ` (for ${fmt(r.size_target, 1)} m³/h)` : "");
 }
 
@@ -677,14 +677,15 @@ function copMapLive() {
 }
 
 function foot() {
-  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.compressor} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. The system is one compressor, or the whole number of them (rounded up) that meets a steam duty (all steam levels) or a total swept volume; each has its own share of the exchangers, so the cycle is the same and the flows and duties scale with the count (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor). Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
+  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.efficiency_from} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. The system is one compressor, or the whole number of them (rounded up) that meets a steam duty (all steam levels) or a total swept volume; each has its own share of the exchangers, so the cycle is the same and the flows and duties scale with the count (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor). Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
 }
 
 // compressor choice: same R600a envelope and density basis, each model's own efficiency fits and swept volume
+// (catalogue sizes: the nearest map's fits with their own swept volume, an assumption: no published efficiency map)
 function setCompressor(name) {
-  if (name === COMPRESSOR.name || !SGHP.COEFFS[name]) return false;
+  if (name === COMPRESSOR.name || !SGHP.MODELS.includes(name)) return false;
   COMPRESSOR = SGHP.compressorMap(name);
-  Object.assign(M, { compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h });
+  Object.assign(M, { compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, efficiency_from: COMPRESSOR.efficiency_from });
   LIVE.fluidMeta.mapSH = undefined;                    // redraw the efficiency map for this compressor
   compressorPick(); hzTicks(); foot();
   return true;
@@ -695,7 +696,7 @@ function compressorPick() {
     const b = document.createElement("button");
     b.type = "button"; b.className = "tbtn"; b.dataset.compressor = name;
     b.setAttribute("aria-pressed", String(name === COMPRESSOR.name));
-    b.textContent = `${name} · ${SGHP.DISPLACEMENT_50HZ[name]} m³/h`;
+    b.textContent = `${SGHP.displacement50(name)} m³/h`;
     b.addEventListener("click", () => { if (setCompressor(name)) changed("settings"); });
     box.append(b);
   }

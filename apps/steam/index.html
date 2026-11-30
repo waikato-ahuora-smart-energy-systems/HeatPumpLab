@@ -284,18 +284,16 @@ table.cmp i.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margi
 
   <div class="controls">
     <div class="ctl-col">
-      <section class="ctl" aria-labelledby="h-comp">
-        <h2 id="h-comp">Compressor</h2>
-        <p class="hint" id="compressor-lab">Semi-hermetic reciprocating, R600a efficiency maps; swept volume at 50 Hz</p>
-        <span class="toggle wrap-toggle" role="group" aria-labelledby="h-comp" id="compressor-pick"></span>
-        <div class="row"><span class="inline" id="size-lab" title="The system is a whole number of the chosen compressor, each with its own share of the exchangers (the exchanger heat losses and pressure-loss coefficients are per compressor). Sized by steam duty or total swept volume, the count is rounded up.">Size the system by</span>
-          <span class="toggle wrap-toggle" role="group" aria-labelledby="size-lab" id="size-pick"><button type="button" class="tbtn" data-size="one" aria-pressed="true">One compressor</button><button type="button" class="tbtn" data-size="steam_duty" aria-pressed="false">Steam duty</button><button type="button" class="tbtn" data-size="swept_volume" aria-pressed="false">Swept volume</button></span>
-          <input type="hidden" id="size-by" value="one"></div>
-        <div class="fields size-fields">
-          <label for="size_kW" id="size_kW-lab" title="Steam to raise, all steam levels together; the compressor count is rounded up to meet it" hidden>Steam duty, kW<input type="number" id="size_kW" value="500" step="10" min="1"></label>
-          <label for="size_m3h" id="size_m3h-lab" title="Total swept volume of the compressors at the compressor speed; the count is rounded up to meet it" hidden>Total swept volume, m³/h<input type="number" id="size_m3h" value="500" step="10" min="1"></label>
+      <section class="ctl" aria-labelledby="h-fluid">
+        <h2 id="h-fluid">Refrigerant</h2>
+        <div id="comps" class="comps"></div>
+        <div class="row">
+          <button type="button" class="btn" id="add-comp">Add a component</button>
+          <span class="inline" id="basis-lab">Shares by
+            <span class="toggle" role="group" aria-labelledby="basis-lab"><button type="button" class="tbtn" data-basis="mass" aria-pressed="true">mass</button><button type="button" class="tbtn" data-basis="mole" aria-pressed="false">mole</button></span>
+            <input type="hidden" id="frac-basis" value="mass"></span>
         </div>
-        <p class="hint" id="size-out" role="status"></p>
+        <p class="hint">The last component takes the balance, so the shares always add to 100 %.</p>
       </section>
       <section class="ctl" aria-labelledby="h-point">
       <h2 id="h-point">Operating point</h2>
@@ -324,16 +322,18 @@ table.cmp i.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margi
       </section>
     </div>
     <div class="ctl-col">
-      <section class="ctl" aria-labelledby="h-fluid">
-        <h2 id="h-fluid">Refrigerant</h2>
-        <div id="comps" class="comps"></div>
-        <div class="row">
-          <button type="button" class="btn" id="add-comp">Add a component</button>
-          <span class="inline" id="basis-lab">Shares by
-            <span class="toggle" role="group" aria-labelledby="basis-lab"><button type="button" class="tbtn" data-basis="mass" aria-pressed="true">mass</button><button type="button" class="tbtn" data-basis="mole" aria-pressed="false">mole</button></span>
-            <input type="hidden" id="frac-basis" value="mass"></span>
+      <section class="ctl" aria-labelledby="h-comp">
+        <h2 id="h-comp">Compressor</h2>
+        <p class="hint" id="compressor-lab">Semi-hermetic reciprocating; swept volume at 50 Hz</p>
+        <span class="toggle wrap-toggle" role="group" aria-labelledby="h-comp" id="compressor-pick"></span>
+        <div class="row"><span class="inline" id="size-lab" title="The system is a whole number of the chosen compressor, each with its own share of the exchangers (the exchanger heat losses and pressure-loss coefficients are per compressor). Sized by steam duty or total swept volume, the count is rounded up.">Size the system by</span>
+          <span class="toggle wrap-toggle" role="group" aria-labelledby="size-lab" id="size-pick"><button type="button" class="tbtn" data-size="one" aria-pressed="true">One compressor</button><button type="button" class="tbtn" data-size="steam_duty" aria-pressed="false">Steam duty</button><button type="button" class="tbtn" data-size="swept_volume" aria-pressed="false">Swept volume</button></span>
+          <input type="hidden" id="size-by" value="one"></div>
+        <div class="fields size-fields">
+          <label for="size_kW" id="size_kW-lab" title="Steam to raise, all steam levels together; the compressor count is rounded up to meet it" hidden>Steam duty, kW<input type="number" id="size_kW" value="500" step="10" min="1"></label>
+          <label for="size_m3h" id="size_m3h-lab" title="Total swept volume of the compressors at the compressor speed; the count is rounded up to meet it" hidden>Total swept volume, m³/h<input type="number" id="size_m3h" value="500" step="10" min="1"></label>
         </div>
-        <p class="hint">The last component takes the balance, so the shares always add to 100 %.</p>
+        <p class="hint" id="size-out" role="status"></p>
       </section>
       <section class="ctl" aria-labelledby="h-set">
         <h2 id="h-set">Approaches and losses</h2>
@@ -472,6 +472,25 @@ table.cmp i.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margi
   };
   // swept volume at 50 Hz (1450 rpm), m3/h
   const DISPLACEMENT_50HZ = { "Recip-S": 13.42, "Recip-M": 56.25, "Recip-L": 151.6 };
+  /* More sizes (compressor_data.py SCALED_DATA, same numbers): a catalogue range of semi-hermetic reciprocating
+     compressors, named by swept volume: [displacement 50 Hz m3/h, maximum absorbed power 50 Hz kW].
+     ASSUMPTION: no efficiency map is published, so each takes the R600a fits of the Recip map nearest in swept volume
+     (efficiencies, window, density basis) with its own displacement: flows, duties and power scale with the
+     displacement. */
+  const SCALED = {
+    "Recip-42.81": [42.81, 20], "Recip-48.82": [48.82, 23], "Recip-56.87": [56.87, 27],
+    "Recip-63.76": [63.76, 27], "Recip-75.83": [75.83, 33], "Recip-85.01": [85.01, 35],
+    "Recip-92.25": [92.25, 35], "Recip-102.35": [102.35, 35], "Recip-113.74": [113.74, 46],
+    "Recip-127.52": [127.52, 57], "Recip-138.37": [138.37, 57], "Recip-153.52": [153.52, 57],
+    "Recip-164.30": [164.30, 69], "Recip-184.19": [184.19, 86], "Recip-199.86": [199.86, 86],
+    "Recip-221.75": [221.75, 86], "Recip-244.78": [244.78, 99],
+  };
+  // every compressor compressorMap knows: the R600a maps, then the scaled sizes, each smallest first
+  const MODELS = [...Object.keys(COEFFS), ...Object.keys(SCALED)];
+  const displacement50 = model => SCALED[model] ? SCALED[model][0] : DISPLACEMENT_50HZ[model];
+  // the R600a map nearest in 50 Hz swept volume (compressor_data.scaled_base)
+  const scaledBase = model => Object.keys(COEFFS).reduce((a, b) =>
+    Math.abs(DISPLACEMENT_50HZ[b] - SCALED[model][0]) < Math.abs(DISPLACEMENT_50HZ[a] - SCALED[model][0]) ? b : a);
   // ---------------------------------------------------------------- water and steam (steam from bled hot water)
   // IAPWS-95 saturation (CoolProp 8.0.0 "Water"), 1 K grid 1-220 C: [T C, P MPa, h_f, h_g kJ/kg, v_f m3/kg];
   // the same table as water_steam.py
@@ -739,13 +758,21 @@ table.cmp i.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margi
     return `${f.label} ${n(f.value)} ${f.unit} is beyond the ${n(f.limit)} ${f.unit} limit.`;
   }
 
+  // scaled sizes' limits: discharge temperature and maximum absorbed power over the 50 Hz displacement (catalogue);
+  // the pressures are the base map's window's (assumed), as compressor_data.scaled_limits
+  function scaledLimits(model) {
+    const [disp, pMax] = SCALED[model];
+    return Object.assign({}, LIMITS[scaledBase(model)], { T_dis_max: 160, w_swept_max_kJm3: Math.round(pMax / disp * 3600 * 10) / 10 });
+  }
+
   function compressorMap(model = "Recip-M", opts = {}) {
-    const c = COEFFS[model];
+    const scaled = !!SCALED[model], c = COEFFS[scaled ? scaledBase(model) : model];
     if (!c) throw new Error(`unknown compressor ${model}`);
     return Object.assign({
-      name: model, displacement_m3h: DISPLACEMENT_50HZ[model], rated_Hz: 50, rated_rpm: 1450, frequency_Hz: 50,
+      name: model, displacement_m3h: displacement50(model), rated_Hz: 50, rated_rpm: 1450, frequency_Hz: 50,
+      efficiency_from: scaled ? scaledBase(model) : model,   // scaled sizes: the nearest map's fits at their own displacement
       basis: "electrical", motor_eff: 0.93, eta_is_bounds: [0.2, 1.0], eta_vol_bounds: [0.0, 1.1],
-      envelope: ENVELOPE, edge_kinds: EDGE_KINDS, limits: LIMITS[model] || null,
+      envelope: ENVELOPE, edge_kinds: EDGE_KINDS, limits: scaled ? scaledLimits(model) : LIMITS[model] || null,
       eta_is: (to, tc) => bicubic(c.is, to, tc), eta_vol: (to, tc) => bicubic(c.vol, to, tc),
       map_basis: "density", density_reference: R600A_SAT_VAPOUR, suction_reference: R600A_SUCTION_15K,
     }, opts);
@@ -1269,7 +1296,7 @@ table.cmp i.sw{display:inline-block;width:9px;height:9px;border-radius:2px;margi
     return { liq, vap };
   }
 
-  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, sizeSystem, compressorCount, SIZE_MODES, sizeConfig, saturationPressure, solve, paths, dome };
+  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, SCALED, MODELS, displacement50, scaledBase, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, sizeSystem, compressorCount, SIZE_MODES, sizeConfig, saturationPressure, solve, paths, dome };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SGHP = api;
 })(typeof self !== "undefined" ? self : this);
 
@@ -1665,7 +1692,7 @@ class CoolPropFluid {
 }
 
 /* ---------------------------------------------------------------- state */
-const COMPRESSORS = Object.keys(SGHP.COEFFS);          // R600a maps, smallest first
+const COMPRESSORS = [...SGHP.MODELS].sort((a, b) => SGHP.displacement50(a) - SGHP.displacement50(b));   // by swept volume
 let COMPRESSOR = SGHP.compressorMap("Recip-M");
 const STATES = [["evap_out", "1e", "Evaporator outlet"], ["suction", "1", "Compressor suction (IHX out)"], ["discharge", "2", "Compressor discharge"],
   ["cond_dew", "2d", "Condenser dew point"], ["cond_out", "3", "Condenser outlet"], ["steam2_out", "3s", "Second steam generator outlet"], ["subcool_out", "4", "Subcooler outlet"],
@@ -1704,7 +1731,7 @@ function fluidMaps(fl, sh) {
   const [lo, hi] = curve.T_range, ax = (a, b) => { const out = []; for (let t = Math.max(a, Math.ceil(lo)); t <= Math.min(b, hi); t += 2) out.push(t); return out; };
   return { eff: SGHP.fluidGrid(COMPRESSOR, ax(a0, a1), ax(b0, b1), curve, suction), envelope: env, mapSH: sh };
 }
-const M = { backend: "CoolProp", compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, rated_Hz: 50, rated_rpm: 1450,
+const M = { backend: "CoolProp", compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, efficiency_from: COMPRESSOR.efficiency_from, rated_Hz: 50, rated_rpm: 1450,
   efficiency_basis: "electrical", loss_dT_basis: "mean", T_ambient: 15, design: "55|120" };
 const LIVE = { fluid: null, fluidMeta: { dome: { liq: [], vap: [] }, UA_kWK: 0 }, result: null, map: {}, mapKey: "", mapRunning: false };
 const F = () => LIVE.fluidMeta;
@@ -1793,7 +1820,7 @@ function sizeOut(c) {
   const out = $("size-out");
   if (!c || !c.ok) { out.textContent = ""; return; }
   const r = c.r, n = r.n_compressors;
-  out.textContent = `${n} × ${M.compressor}: ${fmt(r.steam_duty_kW, 1)} kW steam, ${fmt(r.swept_volume_m3h, 1)} m³/h swept`
+  out.textContent = `${n} × ${M.displacement_m3h} m³/h compressor${n > 1 ? "s" : ""}: ${fmt(r.steam_duty_kW, 1)} kW steam, ${fmt(r.swept_volume_m3h, 1)} m³/h swept`
     + (r.sizing === "steam_duty" ? ` (for ${fmt(r.size_target, 1)} kW)` : r.sizing === "swept_volume" ? ` (for ${fmt(r.size_target, 1)} m³/h)` : "");
 }
 
@@ -1971,14 +1998,15 @@ function copMapLive() {
 }
 
 function foot() {
-  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.compressor} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. The system is one compressor, or the whole number of them (rounded up) that meets a steam duty (all steam levels) or a total swept volume; each has its own share of the exchangers, so the cycle is the same and the flows and duties scale with the count (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor). Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
+  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.efficiency_from} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. The system is one compressor, or the whole number of them (rounded up) that meets a steam duty (all steam levels) or a total swept volume; each has its own share of the exchangers, so the cycle is the same and the flows and duties scale with the count (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor). Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
 }
 
 // compressor choice: same R600a envelope and density basis, each model's own efficiency fits and swept volume
+// (catalogue sizes: the nearest map's fits with their own swept volume, an assumption: no published efficiency map)
 function setCompressor(name) {
-  if (name === COMPRESSOR.name || !SGHP.COEFFS[name]) return false;
+  if (name === COMPRESSOR.name || !SGHP.MODELS.includes(name)) return false;
   COMPRESSOR = SGHP.compressorMap(name);
-  Object.assign(M, { compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h });
+  Object.assign(M, { compressor: COMPRESSOR.name, displacement_m3h: COMPRESSOR.displacement_m3h, efficiency_from: COMPRESSOR.efficiency_from });
   LIVE.fluidMeta.mapSH = undefined;                    // redraw the efficiency map for this compressor
   compressorPick(); hzTicks(); foot();
   return true;
@@ -1989,7 +2017,7 @@ function compressorPick() {
     const b = document.createElement("button");
     b.type = "button"; b.className = "tbtn"; b.dataset.compressor = name;
     b.setAttribute("aria-pressed", String(name === COMPRESSOR.name));
-    b.textContent = `${name} · ${SGHP.DISPLACEMENT_50HZ[name]} m³/h`;
+    b.textContent = `${SGHP.displacement50(name)} m³/h`;
     b.addEventListener("click", () => { if (setCompressor(name)) changed("settings"); });
     box.append(b);
   }
@@ -2122,7 +2150,7 @@ function cleanInputs(raw) {           // anything from the store or a link is un
   if (!cs.length) throw new Error("no known refrigerant in this case");
   return {
     comps: cs.map(c => [c[0], Math.min(100, Math.max(0, +c[1] || 0))]), basis: raw.basis === "mole" ? "mole" : "mass",
-    compressor: SGHP.COEFFS[raw.compressor] ? raw.compressor : "Recip-M",
+    compressor: SGHP.MODELS.includes(raw.compressor) ? raw.compressor : "Recip-M",
     // cases saved before system sizing are one compressor
     size_by: SGHP.SIZE_MODES.includes(raw.size_by) ? raw.size_by : "one",
     size_kW: isFinite(+raw.size_kW) && raw.size_kW != null ? Math.min(1e5, Math.max(1, +raw.size_kW)) : 500,
@@ -3314,7 +3342,7 @@ function effMap() {
   hoverLayer(host, f, hov);
   legend("lg-eff", [{ box: 1, color: "--seq-lo", label: `η_is ${lo.toFixed(2)}` }, { box: 1, color: "--seq-hi", label: `${hi.toFixed(2)}` }]
     .concat(edgeKinds() && env.every(p => p[2] != null) ? [{ color: "--accent", label: "Ratio limit (efficiency falls off past it)" }, { dash: 1, label: "Mechanical limit (flagged)" }] : [{ dash: 1, label: "Envelope" }]));
-  note.textContent = `${M.compressor} isentropic efficiency (${M.efficiency_basis === "electrical" ? "electrical-input basis" : "shaft basis"}) from the R600a fit, ${dens ? `recomputed for ${F().label} on a density basis at ${F().mapSH != null ? fmt(F().mapSH, 0) : "the set"} K suction superheat: evaporating temperatures read the fit where R600a at 15 K superheat has the same suction density, condensing temperatures where it has the same saturated-vapour density; the envelope is mapped the same way` : "read at these temperatures"}. Faded outside the window: there the maps are read at the nearest window point, and past a ratio limit the efficiency falls off (clearance re-expansion above the high ratio, valve losses below the low ratio); past a mechanical limit it is held and the cycle is flagged. Grey dots are the rating grid, the ring is the design point and the dark dot is the point shown.`;
+  note.textContent = `${M.compressor} isentropic efficiency (${M.efficiency_basis === "electrical" ? "electrical-input basis" : "shaft basis"}) from the ${M.efficiency_from && M.efficiency_from !== M.compressor ? `${M.efficiency_from} ` : ""}R600a fit, ${dens ? `recomputed for ${F().label} on a density basis at ${F().mapSH != null ? fmt(F().mapSH, 0) : "the set"} K suction superheat: evaporating temperatures read the fit where R600a at 15 K superheat has the same suction density, condensing temperatures where it has the same saturated-vapour density; the envelope is mapped the same way` : "read at these temperatures"}. Faded outside the window: there the maps are read at the nearest window point, and past a ratio limit the efficiency falls off (clearance re-expansion above the high ratio, valve losses below the low ratio); past a mechanical limit it is held and the cycle is flagged. Grey dots are the rating grid, the ring is the design point and the dark dot is the point shown.`;
 }
 
 function figs(c) {
