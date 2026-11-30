@@ -206,7 +206,12 @@ def test_browser_model_matches_python():
              dict(second_steam=True, T_steam2=68.0), dict(second_steam=True, T_steam2=62.0, preheat_subcool_share=1.0),
              dict(second_steam=True, T_steam2=68.0, loss_UA_cond_kWK=0.02, loss_UA_subcool_kWK=0.01, loss_UA_steam2_kWK=0.015),
              dict(second_steam=True, T_steam2=68.0, dP_K_cond=0.05, dP_K_subcool=0.5, dP_K_evap=0.02),
-             dict(second_steam=True, T_steam2=58.0), dict(second_steam=True, T_steam2=78.0)]
+             dict(second_steam=True, T_steam2=58.0), dict(second_steam=True, T_steam2=78.0),
+             # system size: a fixed count, steam duty and swept volume (rounded up, and an exact multiple)
+             dict(n_compressors=3), dict(steam_duty_kW=100.0), dict(steam_duty_kW=100.0, second_steam=True, T_steam2=68.0),
+             dict(swept_volume_m3h=200.0), dict(swept_volume_m3h=225.0), dict(swept_volume_m3h=200.0, compressor_Hz=40.0),
+             dict(swept_volume_m3h=180.0, compressor_Hz=40.0),          # 45 m3/h each at 40 Hz: exactly 4
+             dict(steam_duty_kW=-5.0), dict(steam_duty_kW=100.0, swept_volume_m3h=100.0)]
     # the JS model always reads the R600a map; give Python the same map, size-less in neither
     script = ("const cases = %s; const base = %s;" % (json.dumps(cases), json.dumps(WATER | {"dT_superheat": 5.0})) +
               "const comp = S.compressorMap('Recip-M', {map_basis: 'temperature'});"
@@ -229,9 +234,101 @@ def test_browser_model_matches_python():
                   "dP_evap_kPa", "T_cond_dew", "W_electric_kW", "density_ratio", "density_ratio_beyond", "to_read",
                   "tc_read", "w_swept_kJm3", "second_steam", "T_steam2", "T_steam2_out", "Q_steam2_kW", "m_steam2_kgs",
                   "steam2_min_approach_K", "q_steam2_kJkg", "m_hot_water_net_kgs", "energy_balance_residual_kJkg",
-                  "P_water_bar", "h_water_in_kJkg", "h_water_out_kJkg"):
+                  "P_water_bar", "h_water_in_kJkg", "h_water_out_kJkg", "n_compressors", "steam_duty_kW",
+                  "swept_volume_m3h", "size_target", "m_dot_kgs", "Q_evap_kW"):
+            if py.report[k] is None:                                  # second steam off: both models report None
+                assert js_res["r"][k] is None, (c, k)
+                continue
             assert js_res["r"][k] == pytest.approx(py.report[k], rel=1e-8, abs=1e-6 if k == "energy_balance_residual_kJkg" else 1e-9), (c, k)
         assert js_res["r"]["limit_flags"] == py.report["limit_flags"] and js_res["r"]["window_edge"] == py.report["window_edge"]
+        assert js_res["r"]["sizing"] == py.report["sizing"]
+
+
+# ---------------------------------------------------------------- system size
+
+def sized(**kw):
+    """The steam model on a sized compressor (56.25 m3/h at 50 Hz)."""
+    return steam_model(**({"Q_heat_kW": None, "loss_UA_kWK": 0.015,
+                           "compressor": EfficiencyCurve(eta_is=0.7, motor_eff=0.9, displacement_m3h=56.25)} | kw)).solve()
+
+
+def test_one_compressor_is_the_default():
+    res = sized()
+    r = res.report
+    assert res.success and r["sizing"] == "compressors" and r["n_compressors"] == 1 and r["size_target"] is None
+    assert r["swept_volume_m3h"] == pytest.approx(56.25)
+    assert r["steam_duty_kW"] == pytest.approx(r["Q_cond_kW"]) and r["steam_duty_kW"] > 0
+
+
+@pytest.mark.parametrize("kw, n", [
+    (dict(n_compressors=3), 3),
+    (dict(swept_volume_m3h=200.0), 4),             # 200 / 56.25 = 3.56: rounded up
+    (dict(swept_volume_m3h=225.0), 4),             # exactly 4 x 56.25: no extra compressor
+    (dict(swept_volume_m3h=225.1), 5),
+    (dict(swept_volume_m3h=10.0), 1),              # less than one compressor: one
+])
+def test_sizing_scales_the_flows_and_duties(kw, n):
+    one, res = sized().report, sized(**kw)
+    r = res.report
+    assert res.success and r["n_compressors"] == n
+    assert r["sizing"] == ("compressors" if "n_compressors" in kw else "swept_volume")
+    assert r["swept_volume_m3h"] == pytest.approx(n * one["swept_volume_m3h"])
+    assert r["steam_duty_kW"] == pytest.approx(n * one["steam_duty_kW"])
+    for k in ("m_dot_kgs", "Q_heat_kW", "Q_cond_kW", "Q_subcool_kW", "Q_evap_kW", "Q_source_kW", "W_electric_kW",
+              "Q_compressor_loss_kW", "V_suction_m3h", "m_water_kgs", "m_steam_kgs", "m_hot_water_net_kgs"):
+        assert r[k] == pytest.approx(n * one[k]), k
+    for k in ("COP", "VHC", "T_discharge", "P_cond_bar", "w_swept_kJm3", "steam_bleed_fraction", "Vmean_cond_m3h"):
+        assert r[k] == pytest.approx(one[k]), k                # per compressor or intensive: unchanged
+    assert res.states == sized().states
+
+
+@pytest.mark.parametrize("second_steam", [False, True])
+def test_sizing_by_steam_duty_rounds_up(second_steam):
+    s2 = dict(second_steam=True, T_steam2=68.0) if second_steam else {}
+    one = sized(**s2).report
+    unit = one["Q_cond_kW"] + (one["Q_steam2_kW"] or 0.0)        # all steam levels
+    assert one["steam_duty_kW"] == pytest.approx(unit) and (one["Q_steam2_kW"] is not None) == second_steam
+    for target, n in ((3 * unit, 3), (3 * unit * (1 + 1e-6), 4), (2.5 * unit, 3), (0.2 * unit, 1), (7 * unit, 7)):
+        r = sized(steam_duty_kW=target, **s2).report
+        assert r["sizing"] == "steam_duty" and r["n_compressors"] == n, (target / unit, r["n_compressors"])
+        assert r["size_target"] == target and r["steam_duty_kW"] == pytest.approx(n * unit) and r["steam_duty_kW"] >= target * (1 - 1e-9)
+        assert r["swept_volume_m3h"] == pytest.approx(n * 56.25)
+
+
+def test_sizing_failures():
+    assert sized(steam_duty_kW=100.0, swept_volume_m3h=100.0).message == "size by steam duty or by swept volume, not both"
+    assert "must be above zero" in sized(swept_volume_m3h=0.0).message
+    assert "must be above zero" in sized(steam_duty_kW=float("nan")).message
+    assert "whole number" in sized(n_compressors=0).message and "whole number" in sized(n_compressors=1.5).message
+    sizeless = steam_model(steam_duty_kW=100.0).solve()                   # Q_heat_kW scales a size-less cycle
+    assert not sizeless.success and "displacement" in sizeless.message
+    assert steam_model().solve().report["n_compressors"] == 1          # the size-less cycle by itself is unchanged
+    direct = steam_model(T_evap=10.0, T_cond=80.0, dT_subcool=45.0, Q_heat_kW=None, steam_duty_kW=50.0,
+                         compressor=EfficiencyCurve(eta_is=0.7, motor_eff=0.9, displacement_m3h=56.25)).solve()
+    assert direct.success and direct.report["n_compressors"] >= 1      # condenser duty is the steam duty
+
+
+def test_browser_sizing_exact_multiple():
+    """The JS model's count at an exact multiple of one compressor's steam duty, and just above it, as Python."""
+    from HeatPumpLab.cycles.ConventionalHeatPump import recip_r600a
+    base = WATER | {"dT_superheat": 5.0}
+    py = lambda **kw: steam_model(**kw, Q_heat_kW=None, loss_UA_kWK=0.0,
+                                  compressor=recip_r600a("Recip-M", basis="temperature")).solve().report
+    unit = py()["steam_duty_kW"]
+    targets = [4 * unit, 4 * unit * (1 + 1e-6), 4 * 56.25]
+    out = node_toy("const base = %s; const comp = S.compressorMap('Recip-M', {map_basis: 'temperature'});"
+                   "const one = S.solve(toy, base, comp, 0.0).report.steam_duty_kW; const t = %s;"
+                   "const run = c => S.solve(toy, Object.assign({}, base, c), comp, 0.0).report;"
+                   "console.log(JSON.stringify({one, a: run({steam_duty_kW: 4 * one}), b: run({steam_duty_kW: t[1]}),"
+                   " c: run({swept_volume_m3h: t[2]}), cfg: [S.sizeConfig('one', 5, 6), S.sizeConfig('steam_duty', 5, 6),"
+                   " S.sizeConfig('swept_volume', 5, 6)], modes: S.SIZE_MODES}));" % (json.dumps(base), json.dumps(targets)))
+    assert out["one"] == pytest.approx(unit, rel=1e-8)
+    assert out["a"]["n_compressors"] == py(steam_duty_kW=targets[0])["n_compressors"] == 4
+    assert out["b"]["n_compressors"] == py(steam_duty_kW=targets[1])["n_compressors"] == 5
+    assert out["c"]["n_compressors"] == py(swept_volume_m3h=targets[2])["n_compressors"] == 4
+    assert out["a"]["steam_duty_kW"] == pytest.approx(4 * unit, rel=1e-8)
+    assert out["cfg"] == [{"n_compressors": 1}, {"steam_duty_kW": 5}, {"swept_volume_m3h": 6}]
+    assert out["modes"] == ["one", "steam_duty", "swept_volume"]
 
 
 # ---------------------------------------------------------------- steam raised from bled hot water

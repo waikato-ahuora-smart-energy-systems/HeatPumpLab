@@ -134,6 +134,14 @@ def test_page_controls_and_headline(build_mod, tmp_path):
     assert "`Dmolar|${ph}`" in html and "DmolarT_INPUTS" not in html   # phase-imposed (rho, T) calls: no stability analysis
     # compressor picker: the three compressor maps as buttons; header follows the choice
     assert 'id="compressor-pick"' in html and "function compressorPick()" in html
+    # system size, under the compressor: one compressor (default), steam duty or total swept volume, count rounded up
+    comp = html.index('id="h-comp"')
+    assert comp < html.index('id="size-pick"') < html.index('id="size_kW"') < html.index('id="size_m3h"') < html.index('id="size-out"') < html.index('id="h-point"')
+    assert 'class="tbtn" data-size="one" aria-pressed="true">One compressor<' in html and 'id="size-by" value="one"' in html
+    assert 'data-size="steam_duty" aria-pressed="false">Steam duty<' in html and 'data-size="swept_volume" aria-pressed="false">Swept volume<' in html
+    assert 'id="size_kW-lab"' in html and html[html.index('id="size_kW-lab"'):].split(">")[0].endswith("hidden")
+    assert '...SGHP.sizeConfig($("size-by").value, v("size_kW"), v("size_m3h"))' in html and "function sizeOut(c)" in html
+    assert "n_compressors: res.success ? res.report.n_compressors : 1" in html          # dial scale: same count at the top speed
     assert '<div class="eyebrow" id="eyebrow">Single-stage heat pump · solved in your browser with CoolProp</div>' in html
     assert "internal heat exchanger · solved" not in html
     assert "(COMPRESSOR.displacement_m3h * cur / 50).toFixed(1)} m³/h swept" in html and "56.25 * cur" not in html

@@ -355,6 +355,7 @@
     loss_UA_cond_kWK: 0, loss_UA_subcool_kWK: 0, loss_UA_evap_kWK: 0, preheat_subcool_share: 0, dP_K_cond: 0, dP_K_subcool: 0, dP_K_evap: 0,     // exchanger heat losses (as the Python model)
     dT_discharge_superheat: null, subcooler_heat_useful: true, dP_crit_min: 0,
     second_steam: false, T_steam2: 105, loss_UA_steam2_kWK: 0,     // second steam level, from the subcooling
+    n_compressors: 1, steam_duty_kW: null, swept_volume_m3h: null,  // system size: see sizeSystem
   };
 
   // ---------------------------------------------------------------- hot-water subcooler
@@ -448,6 +449,55 @@
      they settle. */
   function solve(pr, cfgIn, comp, UA = null) {
     const c = Object.assign({}, DEFAULTS, cfgIn);
+    const res = solveUnit(pr, c, comp, UA);
+    if (!res.success) return res;
+    const sized = sizeSystem(c, res.report);
+    if (sized.message) return Object.assign({ success: false, message: sized.message, warnings: res.warnings, P_H: res.P_H, P_L: res.P_L });
+    return Object.assign({}, res, { report: sized.report });
+  }
+
+  /* System size (ConventionalHeatPump size_system): a whole number of identical compressors, each with its own share
+     of the exchangers (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor), so the cycle is
+     unchanged and every flow and duty scales with the count. One compressor by default (n_compressors); sized by steam
+     duty (all steam levels, kW) or total swept volume (m3/h, at the compressor speed), the count is the target over one
+     compressor's value, rounded up. */
+  const SIZE_TOL = 1e-9;      // relative: a target within this of a whole multiple needs no extra compressor
+  const scalesWithSize = k => /(_kW|_kgs|_m3h)$/.test(k) && !k.startsWith("Vmean_");
+  const compressorCount = (target, per) => Math.max(1, Math.ceil(target / per * (1 - SIZE_TOL)));
+  function sizeSystem(c, r) {
+    const duty = c.steam_duty_kW ?? null, swept = c.swept_volume_m3h ?? null;
+    if (duty != null && swept != null) return { message: "size by steam duty or by swept volume, not both" };
+    const target = duty != null ? duty : swept;
+    const sizing = duty != null ? "steam_duty" : swept != null ? "swept_volume" : "compressors";
+    if (target != null && !(isFinite(target) && target > 0))
+      return { message: `the ${duty != null ? "steam duty" : "swept volume"} to meet must be above zero` };
+    const steam1 = r.Q_cond_kW == null ? null : r.Q_cond_kW + (r.Q_steam2_kW || 0);
+    let n;
+    if (sizing === "steam_duty") {
+      if (!(steam1 > 0)) return { message: "one compressor raises no steam to size on" };
+      n = compressorCount(duty, steam1);
+    } else if (sizing === "swept_volume") {
+      if (!(r.swept_volume_m3h > 0)) return { message: "this compressor curve has no swept volume to size on" };
+      n = compressorCount(swept, r.swept_volume_m3h);
+    } else {
+      n = c.n_compressors;
+      if (!(Number.isInteger(n) && n >= 1)) return { message: "n_compressors must be a whole number, at least 1" };
+    }
+    const out = {};
+    for (const [k, v] of Object.entries(r)) out[k] = scalesWithSize(k) && typeof v === "number" ? v * n : v;
+    Object.assign(out, { sizing, n_compressors: n, size_target: target, steam_duty_kW: steam1 == null ? null : steam1 * n });
+    return { report: out };
+  }
+
+  // the page's size choice ("one" | "steam_duty" | "swept_volume") as model inputs
+  const SIZE_MODES = ["one", "steam_duty", "swept_volume"];
+  function sizeConfig(by, kW, m3h) {
+    if (by === "steam_duty") return { steam_duty_kW: kW };
+    if (by === "swept_volume") return { swept_volume_m3h: m3h };
+    return { n_compressors: 1 };
+  }
+
+  function solveUnit(pr, c, comp, UA) {
     const K = { cond: c.dP_K_cond || 0, sub: c.dP_K_subcool || 0, evap: c.dP_K_evap || 0 };
     let dP = { cond: 0, sub: 0, evap: 0 };
     let res = solveOnce(pr, c, comp, UA, dP);
@@ -661,7 +711,7 @@
         // beyond the window: where the maps were read, the density ratio and how far past a ratio limit it is
         window_edge: ext.inside ? null : ext.edge_name, window_edge_kind: ext.inside ? null : ext.edge_kind,
         to_read: ext.read[0], tc_read: ext.read[1], density_ratio: ext.ratio, density_ratio_beyond: ext.inside ? 0 : ext.ratio_beyond,
-        w_swept_kJm3: m * w_el / (swept / 3600),
+        w_swept_kJm3: m * w_el / (swept / 3600), swept_volume_m3h: swept,     // one compressor, at its speed
       };
       // mechanical limits (seals, materials, motor) on the real cycle: flagged, not enforced
       r.limit_flags = limitFlags(comp.limits, { P_dis_bar: P_dis * 10, T_dis: discharge.T, w_swept_kJm3: r.w_swept_kJm3, P_suc_bar: P_L * 10,
@@ -788,6 +838,6 @@
     return { liq, vap };
   }
 
-  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, saturationPressure, solve, paths, dome };
+  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, sizeSystem, compressorCount, SIZE_MODES, sizeConfig, saturationPressure, solve, paths, dome };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SGHP = api;
 })(typeof self !== "undefined" ? self : this);

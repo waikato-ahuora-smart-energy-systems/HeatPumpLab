@@ -32,10 +32,10 @@ const RESULT_ROWS = [
   ["eta_is_overall", "Isentropic efficiency", 3, 1], ["eta_vol", "Volumetric efficiency", 3, 1],
   ["m_steam_kgh", "Steam, kg/h", 1, 1], ["m_steam2_kgh", "Second steam, kg/h", 1, 1], ["m_dot_kgh", "Mass flow, kg/h", 0, 0], ["m_water_kgh", "Hot-water flow, kg/h", 0, 0], ["rho_suction_kgm3", "Suction gas density, kg/m³", 2, 0],
   ["V_suction_m3h", "Suction flow, m³/h", 1, -1], ["V_discharge_m3h", "Discharge flow, m³/h", 1, -1],
-  ["VHC", "VHC, MJ/m³", 2, 1],
+  ["VHC", "VHC, MJ/m³", 2, 1], ["n_compressors", "Compressors", 0, -1], ["swept_volume_m3h", "Swept volume, m³/h", 1, 0],
 ];
 const INPUT_ROWS = [
-  ["fluid", "Refrigerant"], ["compressor", "Compressor"], ["T_source", "Heat source, °C"], ["T_steam", "Steam, °C"], ["steam2_on", "Second steam"], ["T_steam2", "Second steam, °C"],
+  ["fluid", "Refrigerant"], ["compressor", "Compressor"], ["size_by", "Sized by"], ["size_kW", "Steam duty to meet, kW"], ["size_m3h", "Swept volume to meet, m³/h"], ["T_source", "Heat source, °C"], ["T_steam", "Steam, °C"], ["steam2_on", "Second steam"], ["T_steam2", "Second steam, °C"],
   ["T_water_in", "Hot water in, °C"], ["T_water_out", "Hot water out, °C"], ["compressor_Hz", "Speed, Hz"],
   ["dTmin_source", "ΔT source, K"], ["dTmin_steam", "ΔT steam, K"], ["dTmin_water", "ΔT hot water, K"],
   ["dT_superheat", "Suction superheat, K"], ["preheat_subcool_pct", "Feedwater preheat from subcooling, %"], ["dTmin_ihx", "ΔT IHX, K"], ["T_ambient", "Ambient, °C"], ["UA_W_K", "Compressor heat loss UA, W/K"],
@@ -64,7 +64,7 @@ function caseInputs() {
   const v = id => +$(id).value;
   return {
     comps: comps.filter(c => c[1] > 0).map(c => [c[0], +c[1].toFixed(4)]), basis: $("frac-basis").value,
-    compressor: COMPRESSOR.name,
+    compressor: COMPRESSOR.name, size_by: $("size-by").value, size_kW: v("size_kW"), size_m3h: v("size_m3h"),
     T_source: v("T_source"), T_steam: v("T_steam"), T_water_in: v("T_water_in"), T_water_out: v("T_water_out"),
     compressor_Hz: v("hz"), dTmin_source: v("dTmin_source"), dTmin_steam: v("dTmin_steam"), dTmin_water: v("dTmin_water"),
     dT_superheat: v("dT_superheat"), dTmin_ihx: v("dTmin_ihx"), T_ambient: v("T_ambient"), UA_W_K: v("UA_manual"),
@@ -83,6 +83,10 @@ function cleanInputs(raw) {           // anything from the store or a link is un
   return {
     comps: cs.map(c => [c[0], Math.min(100, Math.max(0, +c[1] || 0))]), basis: raw.basis === "mole" ? "mole" : "mass",
     compressor: SGHP.COEFFS[raw.compressor] ? raw.compressor : "Recip-M",
+    // cases saved before system sizing are one compressor
+    size_by: SGHP.SIZE_MODES.includes(raw.size_by) ? raw.size_by : "one",
+    size_kW: isFinite(+raw.size_kW) && raw.size_kW != null ? Math.min(1e5, Math.max(1, +raw.size_kW)) : 500,
+    size_m3h: isFinite(+raw.size_m3h) && raw.size_m3h != null ? Math.min(1e5, Math.max(1, +raw.size_m3h)) : 500,
     T_source: num("T_source", 20, 150), T_steam: num("T_steam", 90, 180), T_water_in: num("T_water_in", 20, 170),
     T_water_out: num("T_water_out", 30, 175), compressor_Hz: num("compressor_Hz", 30, 70),
     dTmin_source: num("dTmin_source", 0, 50), dTmin_steam: num("dTmin_steam", 0, 50), dTmin_water: num("dTmin_water", 0, 50),
@@ -104,6 +108,7 @@ function applyInputs(inp) {
   for (const o of document.querySelectorAll(".tbtn[data-basis]")) o.setAttribute("aria-pressed", String(o.dataset.basis === inp.basis));
   setCompressor(inp.compressor);
   const set = (id, x) => { $(id).value = x; };
+  set("size-by", inp.size_by); set("size_kW", inp.size_kW); set("size_m3h", inp.size_m3h); sizeControls();
   set("T_source", inp.T_source); set("T_steam", inp.T_steam); set("T_water_in", inp.T_water_in); set("T_water_out", inp.T_water_out);
   set("hz", inp.compressor_Hz); set("dTmin_source", inp.dTmin_source); set("dTmin_steam", inp.dTmin_steam);
   set("dTmin_water", inp.dTmin_water); set("dT_superheat", inp.dT_superheat); set("dTmin_ihx", inp.dTmin_ihx);
@@ -116,7 +121,8 @@ function applyInputs(inp) {
 const fluidLabel = inp => inp.comps.length === 1 ? LABEL(inp.comps[0][0])
   : `${inp.comps.map(c => LABEL(c[0])).join("/")} ${inp.comps.map(c => +(+c[1]).toFixed(1)).join("/")} (${inp.basis})`;
 const fluidKey = inp => inp.comps.map(c => c[0]).join("&") + "|" + inp.comps.map(c => c[1] / 100).join(";") + "|" + inp.basis;
-const caseSummary = inp => `${fluidLabel(inp)} · ${inp.T_source} → ${inp.T_steam}${inp.steam2_on ? ` + ${inp.T_steam2}` : ""} °C · ${inp.compressor} · ${inp.compressor_Hz} Hz`;
+const sizeLabel = inp => inp.size_by === "steam_duty" ? ` · for ${inp.size_kW} kW steam` : inp.size_by === "swept_volume" ? ` · for ${inp.size_m3h} m³/h` : "";
+const caseSummary = inp => `${fluidLabel(inp)} · ${inp.T_source} → ${inp.T_steam}${inp.steam2_on ? ` + ${inp.T_steam2}` : ""} °C · ${inp.compressor} · ${inp.compressor_Hz} Hz${sizeLabel(inp)}`;
 function suggestName(inp) { return `${fluidLabel(inp)} · ${inp.T_source}/${inp.T_steam}${inp.steam2_on ? `+${inp.T_steam2}` : ""} °C · ${inp.compressor} · ${inp.compressor_Hz} Hz`; }
 function summarize(r) {
   if (!r) return { ok: false };
@@ -148,6 +154,7 @@ const caseCfg = inp => ({
   preheat_subcool_share: inp.preheat_subcool_pct / 100,
   second_steam: !!inp.steam2_on, T_steam2: inp.T_steam2, loss_UA_steam2_kWK: (inp.UA_steam2_W_K || 0) / 1000,
   dP_K_cond: inp.dPK_cond || 0, dP_K_subcool: inp.dPK_subcool || 0, dP_K_evap: inp.dPK_evap || 0,
+  ...SGHP.sizeConfig(inp.size_by, inp.size_kW, inp.size_m3h),
 });
 function solveInputs(inp, over = {}) {
   const fl = caseFluid(inp);
@@ -521,6 +528,8 @@ function inputValue(inp, k) {
   if (k === "fluid") return fluidLabel(inp);
   if (k === "steam2_on") return inp.steam2_on ? "on" : "off";
   if (k === "T_steam2" && !inp.steam2_on) return "–";
+  if (k === "size_by") return { one: "one compressor", steam_duty: "steam duty", swept_volume: "swept volume" }[inp.size_by];
+  if ((k === "size_kW" && inp.size_by !== "steam_duty") || (k === "size_m3h" && inp.size_by !== "swept_volume")) return "–";
   return inp[k];
 }
 let compareJob = 0;

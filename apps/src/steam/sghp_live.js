@@ -468,7 +468,7 @@ function balance() {
   comps[comps.length - 1][1] = 100 - others;
 }
 
-const NUM = ["dTmin_source", "dTmin_steam", "dTmin_water", "T_ambient", "dTmin_ihx", "UA_manual", "UA_cond", "UA_subcool", "UA_steam2", "UA_evap", "dPK_cond", "dPK_subcool", "dPK_evap"];
+const NUM = ["size_kW", "size_m3h", "dTmin_source", "dTmin_steam", "dTmin_water", "T_ambient", "dTmin_ihx", "UA_manual", "UA_cond", "UA_subcool", "UA_steam2", "UA_evap", "dPK_cond", "dPK_subcool", "dPK_evap"];
 // temperature sliders: [id, minor tick, labelled tick]; source and steam pick the point, the water temperatures are settings
 const TEMPS = [["T_source", 10, 20], ["T_steam", 5, 10], ["T_water_in", 10, 20], ["T_water_out", 10, 20], ["T_steam2", 5, 10]];
 function cfg() {
@@ -485,7 +485,22 @@ function cfg() {
     preheat_subcool_share: Math.max(0, Math.min(100, v("preheat_sub") || 0)) / 100,
     // refrigerant pressure-loss coefficients, dP [kPa] = K (V [m3/h])^1.8
     dP_K_cond: Math.max(0, v("dPK_cond") || 0), dP_K_subcool: Math.max(0, v("dPK_subcool") || 0), dP_K_evap: Math.max(0, v("dPK_evap") || 0),
+    ...SGHP.sizeConfig($("size-by").value, v("size_kW"), v("size_m3h")),
   };
+}
+// system size: one compressor (as before), or the whole number of compressors that meets a steam duty or total swept volume
+function sizeControls() {
+  const by = $("size-by").value;
+  for (const b of document.querySelectorAll(".tbtn[data-size]")) b.setAttribute("aria-pressed", String(b.dataset.size === by));
+  $("size_kW-lab").hidden = by !== "steam_duty"; $("size_m3h-lab").hidden = by !== "swept_volume";
+}
+// the count and what it delivers, under the size controls
+function sizeOut(c) {
+  const out = $("size-out");
+  if (!c || !c.ok) { out.textContent = ""; return; }
+  const r = c.r, n = r.n_compressors;
+  out.textContent = `${n} × ${M.compressor}: ${fmt(r.steam_duty_kW, 1)} kW steam, ${fmt(r.swept_volume_m3h, 1)} m³/h swept`
+    + (r.sizing === "steam_duty" ? ` (for ${fmt(r.size_target, 1)} kW)` : r.sizing === "swept_volume" ? ` (for ${fmt(r.size_target, 1)} m³/h)` : "");
 }
 
 // tick marks under a range input; labels every `major` from the first multiple at or above the minimum
@@ -572,7 +587,9 @@ function solveNow() {
   const res = SGHP.solve(fl, c, COMPRESSOR, ua.UA);
   LIVE.result = toCase(res, fl);
   const hzMax = +$("hz").max;                        // the dials' full scale comes from the top speed
-  const top = c.compressor_Hz === hzMax ? res : SGHP.solve(fl, Object.assign({}, c, { compressor_Hz: hzMax }), COMPRESSOR, ua.UA);
+  // same compressor count at the top speed
+  const atTop = Object.assign({}, c, { compressor_Hz: hzMax, steam_duty_kW: null, swept_volume_m3h: null, n_compressors: res.success ? res.report.n_compressors : 1 });
+  const top = c.compressor_Hz === hzMax ? res : SGHP.solve(fl, atTop, COMPRESSOR, ua.UA);
   LIVE.resultMaxHz = top.success ? { ok: true, r: top.report } : { ok: false };
   LIVE.ms = performance.now() - t0;
   render();
@@ -631,8 +648,9 @@ function chips(c) {
 function render() {
   const c = LIVE.result;
   const fl = LIVE.fluid;
-  $("subtitle").textContent = fl ? `${fl.label} · ${selE} °C source, ${selC} °C steam, ${$("hz").value} Hz` : "";
-  hzTicks(); preheatTicks(); chips(c); copMap(); effMap();
+  const nc = c && c.ok && c.r.n_compressors > 1 ? ` · ${c.r.n_compressors} compressors` : "";
+  $("subtitle").textContent = fl ? `${fl.label} · ${selE} °C source, ${selC} °C steam, ${$("hz").value} Hz${nc}` : "";
+  hzTicks(); preheatTicks(); sizeOut(c); chips(c); copMap(); effMap();
   $("solve-time").textContent = LIVE.ms != null ? `Solved in ${LIVE.ms.toFixed(0)} ms with CoolProp ${CP_VERSION}` : "";
   const parts = ["figs", "ts", "ph", "pr", "ef", "tbl"];
   headline(c); pfd(c);
@@ -659,7 +677,7 @@ function copMapLive() {
 }
 
 function foot() {
-  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.compressor} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
+  $("foot").innerHTML = `<p>Model: HeatPumpLab ConventionalHeatPump (SGHP), ported to JavaScript and checked against the Python model. Properties: CoolProp (HEOS) in the browser; mixtures use CoolProp's interaction parameters, or a linear mixing rule where none are fitted. Compressor: ${M.compressor} R600a efficiency fits (taken as rated at 15 K suction superheat), read for every refrigerant (n-butane included) at the R600a evaporating temperature with the same suction density and the R600a condensing temperature with the same saturated-vapour density, ${M.displacement_m3h} m³/h at 50 Hz (1450 rpm), electrical-input basis; swept volume scales with frequency. The system is one compressor, or the whole number of them (rounded up) that meets a steam duty (all steam levels) or a total swept volume; each has its own share of the exchangers, so the cycle is the same and the flows and duties scale with the count (the exchanger heat-loss UAs and pressure-loss coefficients are per compressor). Steam is raised by the desuperheater and condenser: the condenser outlet (bubble point) sits the steam approach above the steam temperature, which sets the condensing pressure. At or above the critical temperature the high side is supercritical: the gas-cooler exit sits at that temperature on the critical isochore (critical density), which sets the gas-cooling pressure, and the compressor map reads the critical-isochore state at the discharge pressure. The subcooler heats water from its inlet to its outlet temperature, cooling the liquid as far as the hot-water approach allows; the water flow follows from the duty, with CoolProp water properties at 1 bar above the saturation pressure at the hot water outlet temperature. The optional second steam generator sits between the condenser and the subcooler: it raises steam from bled hot water, takes all the subcooling the steam approach allows, and the hot water takes the rest. Shell heat loss = UA × (mean of suction and discharge temperature − ambient). The internal heat exchanger raises the saturated evaporator outlet to the suction superheat. The compressor path on the diagrams is indicative (end states are exact). Pressure drops ΔP = K V̇^1.8 in the condenser, subcooler and evaporator, with the exits pinned.</p>`;
 }
 
 // compressor choice: same R600a envelope and density basis, each model's own efficiency fits and swept volume
@@ -694,6 +712,10 @@ async function boot() {
   });
   document.addEventListener("keydown", e => { if (e.key === "Escape" && openPicker >= 0) { openPicker = -1; compRows(); } });
   $("hz").addEventListener("input", () => hzTicks());
+  for (const b of document.querySelectorAll(".tbtn[data-size]")) b.addEventListener("click", () => {
+    if ($("size-by").value === b.dataset.size) return;
+    $("size-by").value = b.dataset.size; sizeControls(); changed("settings");
+  });
   $("preheat_sub").addEventListener("input", () => preheatTicks());
   $("steam2_on").addEventListener("change", () => { tempTicks(); changed("settings"); });
   $("dT_superheat").addEventListener("input", () => superheatTicks());

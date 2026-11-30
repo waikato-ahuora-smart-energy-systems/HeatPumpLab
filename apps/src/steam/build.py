@@ -29,6 +29,8 @@ EXTRA_CSS = """
 #h-set ~ .fields input{min-width:0;width:100%;box-sizing:border-box}
 @media (max-width:1000px) and (min-width:861px),(max-width:480px){#h-set ~ .fields{grid-template-columns:repeat(2,minmax(0,1fr))}}
 .ctl-col{display:grid;gap:16px;min-width:0}
+.fields.size-fields{grid-template-columns:minmax(0,220px)}
+.fields.size-fields:not(:has(label:not([hidden]))){display:none}   /* one compressor: no target to enter */
 .temps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px 20px}
 @media (max-width:560px){.temps{grid-template-columns:1fr}}
 @media (max-width:860px){.controls{grid-template-columns:1fr}}   /* stacked on narrow screens: compressor and operating point first */
