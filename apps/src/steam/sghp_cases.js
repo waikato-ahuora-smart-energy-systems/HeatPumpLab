@@ -82,7 +82,7 @@ function cleanInputs(raw) {           // anything from the store or a link is un
   if (!cs.length) throw new Error("no known refrigerant in this case");
   return {
     comps: cs.map(c => [c[0], Math.min(100, Math.max(0, +c[1] || 0))]), basis: raw.basis === "mole" ? "mole" : "mass",
-    compressor: SGHP.COEFFS[raw.compressor] ? raw.compressor : "Recip-M",
+    compressor: SGHP.MODELS.includes(raw.compressor) ? raw.compressor : "Recip-M",
     // cases saved before system sizing are one compressor
     size_by: SGHP.SIZE_MODES.includes(raw.size_by) ? raw.size_by : "one",
     size_kW: isFinite(+raw.size_kW) && raw.size_kW != null ? Math.min(1e5, Math.max(1, +raw.size_kW)) : 500,

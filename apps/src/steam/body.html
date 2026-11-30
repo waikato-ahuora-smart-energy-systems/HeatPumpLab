@@ -12,18 +12,16 @@
 
   <div class="controls">
     <div class="ctl-col">
-      <section class="ctl" aria-labelledby="h-comp">
-        <h2 id="h-comp">Compressor</h2>
-        <p class="hint" id="compressor-lab">Semi-hermetic reciprocating, R600a efficiency maps; swept volume at 50 Hz</p>
-        <span class="toggle wrap-toggle" role="group" aria-labelledby="h-comp" id="compressor-pick"></span>
-        <div class="row"><span class="inline" id="size-lab" title="The system is a whole number of the chosen compressor, each with its own share of the exchangers (the exchanger heat losses and pressure-loss coefficients are per compressor). Sized by steam duty or total swept volume, the count is rounded up.">Size the system by</span>
-          <span class="toggle wrap-toggle" role="group" aria-labelledby="size-lab" id="size-pick"><button type="button" class="tbtn" data-size="one" aria-pressed="true">One compressor</button><button type="button" class="tbtn" data-size="steam_duty" aria-pressed="false">Steam duty</button><button type="button" class="tbtn" data-size="swept_volume" aria-pressed="false">Swept volume</button></span>
-          <input type="hidden" id="size-by" value="one"></div>
-        <div class="fields size-fields">
-          <label for="size_kW" id="size_kW-lab" title="Steam to raise, all steam levels together; the compressor count is rounded up to meet it" hidden>Steam duty, kW<input type="number" id="size_kW" value="500" step="10" min="1"></label>
-          <label for="size_m3h" id="size_m3h-lab" title="Total swept volume of the compressors at the compressor speed; the count is rounded up to meet it" hidden>Total swept volume, m³/h<input type="number" id="size_m3h" value="500" step="10" min="1"></label>
+      <section class="ctl" aria-labelledby="h-fluid">
+        <h2 id="h-fluid">Refrigerant</h2>
+        <div id="comps" class="comps"></div>
+        <div class="row">
+          <button type="button" class="btn" id="add-comp">Add a component</button>
+          <span class="inline" id="basis-lab">Shares by
+            <span class="toggle" role="group" aria-labelledby="basis-lab"><button type="button" class="tbtn" data-basis="mass" aria-pressed="true">mass</button><button type="button" class="tbtn" data-basis="mole" aria-pressed="false">mole</button></span>
+            <input type="hidden" id="frac-basis" value="mass"></span>
         </div>
-        <p class="hint" id="size-out" role="status"></p>
+        <p class="hint">The last component takes the balance, so the shares always add to 100 %.</p>
       </section>
       <section class="ctl" aria-labelledby="h-point">
       <h2 id="h-point">Operating point</h2>
@@ -52,16 +50,18 @@
       </section>
     </div>
     <div class="ctl-col">
-      <section class="ctl" aria-labelledby="h-fluid">
-        <h2 id="h-fluid">Refrigerant</h2>
-        <div id="comps" class="comps"></div>
-        <div class="row">
-          <button type="button" class="btn" id="add-comp">Add a component</button>
-          <span class="inline" id="basis-lab">Shares by
-            <span class="toggle" role="group" aria-labelledby="basis-lab"><button type="button" class="tbtn" data-basis="mass" aria-pressed="true">mass</button><button type="button" class="tbtn" data-basis="mole" aria-pressed="false">mole</button></span>
-            <input type="hidden" id="frac-basis" value="mass"></span>
+      <section class="ctl" aria-labelledby="h-comp">
+        <h2 id="h-comp">Compressor</h2>
+        <p class="hint" id="compressor-lab">Semi-hermetic reciprocating; swept volume at 50 Hz</p>
+        <span class="toggle wrap-toggle" role="group" aria-labelledby="h-comp" id="compressor-pick"></span>
+        <div class="row"><span class="inline" id="size-lab" title="The system is a whole number of the chosen compressor, each with its own share of the exchangers (the exchanger heat losses and pressure-loss coefficients are per compressor). Sized by steam duty or total swept volume, the count is rounded up.">Size the system by</span>
+          <span class="toggle wrap-toggle" role="group" aria-labelledby="size-lab" id="size-pick"><button type="button" class="tbtn" data-size="one" aria-pressed="true">One compressor</button><button type="button" class="tbtn" data-size="steam_duty" aria-pressed="false">Steam duty</button><button type="button" class="tbtn" data-size="swept_volume" aria-pressed="false">Swept volume</button></span>
+          <input type="hidden" id="size-by" value="one"></div>
+        <div class="fields size-fields">
+          <label for="size_kW" id="size_kW-lab" title="Steam to raise, all steam levels together; the compressor count is rounded up to meet it" hidden>Steam duty, kW<input type="number" id="size_kW" value="500" step="10" min="1"></label>
+          <label for="size_m3h" id="size_m3h-lab" title="Total swept volume of the compressors at the compressor speed; the count is rounded up to meet it" hidden>Total swept volume, m³/h<input type="number" id="size_m3h" value="500" step="10" min="1"></label>
         </div>
-        <p class="hint">The last component takes the balance, so the shares always add to 100 %.</p>
+        <p class="hint" id="size-out" role="status"></p>
       </section>
       <section class="ctl" aria-labelledby="h-set">
         <h2 id="h-set">Approaches and losses</h2>

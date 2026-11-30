@@ -100,7 +100,7 @@ def test_page_controls_and_headline(build_mod, tmp_path):
     assert 'list.className = "fluid-list"' in html
     # left column: compressor and operating point; right column: refrigerant and approaches and losses
     left = html.index('class="ctl-col"'); right = html.index('class="ctl-col"', left + 1)
-    assert left < html.index('id="h-comp"') < html.index('id="h-point"') < right < html.index('id="h-fluid"') < html.index('id="h-set"')
+    assert left < html.index('id="h-fluid"') < html.index('id="h-point"') < right < html.index('id="h-comp"') < html.index('id="h-set"')
     assert html.index('id="h-comp"') < html.index('id="compressor-pick"') < html.index('id="h-set"')   # the compressor has its own box
     assert '<div class="temps">' in html and ".temps{display:grid;grid-template-columns:repeat(2,minmax(0,1fr))" in html
     # compressor map on the density basis: R600a vapour-density table and per-fluid maps in the page
@@ -136,7 +136,7 @@ def test_page_controls_and_headline(build_mod, tmp_path):
     assert 'id="compressor-pick"' in html and "function compressorPick()" in html
     # system size, under the compressor: one compressor (default), steam duty or total swept volume, count rounded up
     comp = html.index('id="h-comp"')
-    assert comp < html.index('id="size-pick"') < html.index('id="size_kW"') < html.index('id="size_m3h"') < html.index('id="size-out"') < html.index('id="h-point"')
+    assert comp < html.index('id="size-pick"') < html.index('id="size_kW"') < html.index('id="size_m3h"') < html.index('id="size-out"') < html.index('id="h-set"')
     assert 'class="tbtn" data-size="one" aria-pressed="true">One compressor<' in html and 'id="size-by" value="one"' in html
     assert 'data-size="steam_duty" aria-pressed="false">Steam duty<' in html and 'data-size="swept_volume" aria-pressed="false">Swept volume<' in html
     assert 'id="size_kW-lab"' in html and html[html.index('id="size_kW-lab"'):].split(">")[0].endswith("hidden")
@@ -145,9 +145,17 @@ def test_page_controls_and_headline(build_mod, tmp_path):
     assert '<div class="eyebrow" id="eyebrow">Single-stage heat pump · solved in your browser with CoolProp</div>' in html
     assert "internal heat exchanger · solved" not in html
     assert "(COMPRESSOR.displacement_m3h * cur / 50).toFixed(1)} m³/h swept" in html and "56.25 * cur" not in html
-    assert "const COMPRESSORS = Object.keys(SGHP.COEFFS);" in html and "LIVE.fluidMeta.mapSH = undefined;" in html
+    assert "LIVE.fluidMeta.mapSH = undefined;" in html
     for m in ("Recip-S", "Recip-M", "Recip-L"):
         assert f'"{m}": {{' in html, m
+    # every size as one row of swept-volume buttons, smallest first; catalogue sizes use the nearest map, unannounced
+    assert "const COMPRESSORS = [...SGHP.MODELS].sort((a, b) => SGHP.displacement50(a) - SGHP.displacement50(b));" in html
+    assert "b.textContent = `${SGHP.displacement50(name)} m³/h`;" in html and "${n} × ${M.displacement_m3h} m³/h compressor" in html
+    assert '"Recip-42.81": [42.81, 20]' in html and '"Recip-244.78": [244.78, 99]' in html
+    assert "!SGHP.MODELS.includes(name)) return false;" in html and "efficiency_from: COMPRESSOR.efficiency_from" in html
+    assert "Compressor: ${M.efficiency_from} R600a efficiency fits" in html
+    for gone in ('id="compressor-note"', 'id="scaled-group"', "Assumed efficiency", ">More sizes"):
+        assert gone not in html, gone
     assert '["Isentropic efficiency", ' in html and '["Volumetric efficiency", ' in html and '"η isentropic"' not in html
     assert '["Mass flow", fmt(r.m_dot_kgs * 3600, 1), "kg/h",' in html and "hot water ${fmt(r.m_water_kgs * 3600, 0)} kg/h" in html   # flows in kg/h
     for name in ("function copStars", "function dialSVG", "function headline(c)", 'id="headline"'):

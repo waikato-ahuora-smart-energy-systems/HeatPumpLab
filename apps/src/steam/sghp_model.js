@@ -41,6 +41,25 @@
   };
   // swept volume at 50 Hz (1450 rpm), m3/h
   const DISPLACEMENT_50HZ = { "Recip-S": 13.42, "Recip-M": 56.25, "Recip-L": 151.6 };
+  /* More sizes (compressor_data.py SCALED_DATA, same numbers): a catalogue range of semi-hermetic reciprocating
+     compressors, named by swept volume: [displacement 50 Hz m3/h, maximum absorbed power 50 Hz kW].
+     ASSUMPTION: no efficiency map is published, so each takes the R600a fits of the Recip map nearest in swept volume
+     (efficiencies, window, density basis) with its own displacement: flows, duties and power scale with the
+     displacement. */
+  const SCALED = {
+    "Recip-42.81": [42.81, 20], "Recip-48.82": [48.82, 23], "Recip-56.87": [56.87, 27],
+    "Recip-63.76": [63.76, 27], "Recip-75.83": [75.83, 33], "Recip-85.01": [85.01, 35],
+    "Recip-92.25": [92.25, 35], "Recip-102.35": [102.35, 35], "Recip-113.74": [113.74, 46],
+    "Recip-127.52": [127.52, 57], "Recip-138.37": [138.37, 57], "Recip-153.52": [153.52, 57],
+    "Recip-164.30": [164.30, 69], "Recip-184.19": [184.19, 86], "Recip-199.86": [199.86, 86],
+    "Recip-221.75": [221.75, 86], "Recip-244.78": [244.78, 99],
+  };
+  // every compressor compressorMap knows: the R600a maps, then the scaled sizes, each smallest first
+  const MODELS = [...Object.keys(COEFFS), ...Object.keys(SCALED)];
+  const displacement50 = model => SCALED[model] ? SCALED[model][0] : DISPLACEMENT_50HZ[model];
+  // the R600a map nearest in 50 Hz swept volume (compressor_data.scaled_base)
+  const scaledBase = model => Object.keys(COEFFS).reduce((a, b) =>
+    Math.abs(DISPLACEMENT_50HZ[b] - SCALED[model][0]) < Math.abs(DISPLACEMENT_50HZ[a] - SCALED[model][0]) ? b : a);
   // ---------------------------------------------------------------- water and steam (steam from bled hot water)
   // IAPWS-95 saturation (CoolProp 8.0.0 "Water"), 1 K grid 1-220 C: [T C, P MPa, h_f, h_g kJ/kg, v_f m3/kg];
   // the same table as water_steam.py
@@ -308,13 +327,21 @@
     return `${f.label} ${n(f.value)} ${f.unit} is beyond the ${n(f.limit)} ${f.unit} limit.`;
   }
 
+  // scaled sizes' limits: discharge temperature and maximum absorbed power over the 50 Hz displacement (catalogue);
+  // the pressures are the base map's window's (assumed), as compressor_data.scaled_limits
+  function scaledLimits(model) {
+    const [disp, pMax] = SCALED[model];
+    return Object.assign({}, LIMITS[scaledBase(model)], { T_dis_max: 160, w_swept_max_kJm3: Math.round(pMax / disp * 3600 * 10) / 10 });
+  }
+
   function compressorMap(model = "Recip-M", opts = {}) {
-    const c = COEFFS[model];
+    const scaled = !!SCALED[model], c = COEFFS[scaled ? scaledBase(model) : model];
     if (!c) throw new Error(`unknown compressor ${model}`);
     return Object.assign({
-      name: model, displacement_m3h: DISPLACEMENT_50HZ[model], rated_Hz: 50, rated_rpm: 1450, frequency_Hz: 50,
+      name: model, displacement_m3h: displacement50(model), rated_Hz: 50, rated_rpm: 1450, frequency_Hz: 50,
+      efficiency_from: scaled ? scaledBase(model) : model,   // scaled sizes: the nearest map's fits at their own displacement
       basis: "electrical", motor_eff: 0.93, eta_is_bounds: [0.2, 1.0], eta_vol_bounds: [0.0, 1.1],
-      envelope: ENVELOPE, edge_kinds: EDGE_KINDS, limits: LIMITS[model] || null,
+      envelope: ENVELOPE, edge_kinds: EDGE_KINDS, limits: scaled ? scaledLimits(model) : LIMITS[model] || null,
       eta_is: (to, tc) => bicubic(c.is, to, tc), eta_vol: (to, tc) => bicubic(c.vol, to, tc),
       map_basis: "density", density_reference: R600A_SAT_VAPOUR, suction_reference: R600A_SUCTION_15K,
     }, opts);
@@ -838,6 +865,6 @@
     return { liq, vap };
   }
 
-  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, sizeSystem, compressorCount, SIZE_MODES, sizeConfig, saturationPressure, solve, paths, dome };
+  const api = { EDGE_KINDS, EDGE_NAMES, EXTENSION, LIMITS, mapDensityRatio, extensionRatio, ratioLine, RATIO_LINES, nearestOnEnvelope, extendedEfficiencies, limitFlags, critIsochore, WATER_SAT, waterSat, steamFromFeedwater, COEFFS, DISPLACEMENT_50HZ, SCALED, MODELS, displacement50, scaledBase, ENVELOPE, R600A_SAT_VAPOUR, R600A_SUCTION_15K, R600A_RATED_SUPERHEAT_K, satVapourDensity, equivalentPoint, mapPoint, fluidCurve, toReference, fromReference, envelopeInFluid, fluidGrid, bicubic, inEnvelope, compressorMap, brent, DEFAULTS, sizeSystem, compressorCount, SIZE_MODES, sizeConfig, saturationPressure, solve, paths, dome };
   if (typeof module !== "undefined" && module.exports) module.exports = api; else root.SGHP = api;
 })(typeof self !== "undefined" ? self : this);
