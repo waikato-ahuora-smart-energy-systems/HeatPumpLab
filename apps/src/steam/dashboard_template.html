@@ -724,7 +724,7 @@ function figs(c) {
   const r = c.r;
   const items = [
     ["Heat delivered", fmt(r.Q_heat_kW, 1), "kW", `evaporator ${fmt(r.Q_evap_kW, 1)} kW${r.m_steam_kgs != null ? ` · steam ${fmt(r.m_steam_kgs * 3600, 1)} kg/h` : ""}${r.m_steam2_kgs != null ? ` · second steam ${fmt(r.m_steam2_kgs * 3600, 1)} kg/h` : ""}${r.m_water_kgs != null ? ` · hot water ${fmt(r.m_water_kgs * 3600, 0)} kg/h` : ""}`],
-    ["Mass flow", fmt(r.m_dot_kgs * 3600, 1), "kg/h", `${fmt(r.V_suction_m3h, 1)} m³/h at ${fmt(r.compressor_rpm, 0)} rpm`],
+    ["Mass flow", fmt(r.m_dot_kgs * 3600, 1), "kg/h", `${r.n_compressors > 1 ? `${r.n_compressors} compressors · ` : ""}${fmt(r.V_suction_m3h, 1)} m³/h at ${fmt(r.compressor_rpm, 0)} rpm`],
     ["Pressures", `${fmt(r.P_evap_bar, 2)} → ${fmt(r.P_discharge_bar ?? r.P_cond_bar, 1)}`, "bar", `PR ${fmt(r.PR, 2)}` + (r.supercritical ? " · supercritical" : "") + ((r.evap_glide_K > 0.05 || r.cond_glide_K > 0.05) ? ` · glide ${fmt(r.evap_glide_K, 1)}/${fmt(r.cond_glide_K, 1)} K` : "")
       + (dPon(r) ? ` · ΔP ${fmt(r.dP_cond_kPa, 0)}/${fmt(r.dP_subcool_kPa, 0)}/${fmt(r.dP_evap_kPa, 0)} kPa cond/sub/evap` : "")],
     ["Discharge", fmt(r.T_discharge, 1), "°C", r.supercritical ? `+${fmt(r.dT_discharge_superheat, 1)} K above the critical isochore` : `+${fmt(r.dT_discharge_superheat, 1)} K above dew`],

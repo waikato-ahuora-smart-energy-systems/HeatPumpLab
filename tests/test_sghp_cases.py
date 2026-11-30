@@ -28,7 +28,8 @@ def run_cases_js(script):
 INPUTS = dict(comps=[["Propane", 20], ["Isopentane", 80]], basis="mass", compressor="Recip-L", T_source=50, T_steam=115,
               T_water_in=80, T_water_out=95, compressor_Hz=45, dTmin_source=5, dTmin_steam=5, dTmin_water=5,
               dT_superheat=15, dTmin_ihx=5, T_ambient=15, UA_W_K=15, UA_cond_W_K=20, UA_subcool_W_K=10, UA_evap_W_K=5, preheat_subcool_pct=50,
-              dPK_cond=0.05, dPK_subcool=0.5, dPK_evap=0.02, steam2_on=True, T_steam2=102, UA_steam2_W_K=7)
+              dPK_cond=0.05, dPK_subcool=0.5, dPK_evap=0.02, steam2_on=True, T_steam2=102, UA_steam2_W_K=7,
+              size_by="steam_duty", size_kW=250, size_m3h=400)
 
 
 def test_link_round_trip():
@@ -41,16 +42,32 @@ def test_link_round_trip():
     assert o["back"]["n"] == "Propane/isopentane · 115 °C — test"            # non-ASCII names survive
     assert o["clean"] == INPUTS and o["back"]["v"] == 1
     assert o["label"] == "Propane/Isopentane 20/80 (mass)"
-    old = {k: v for k, v in INPUTS.items() if not k.startswith(("UA_cond", "UA_subcool", "UA_evap", "UA_steam2", "steam2_on", "T_steam2", "preheat_subcool_pct", "dPK_"))}   # saved before the exchanger losses and the second steam level
+    old = {k: v for k, v in INPUTS.items() if not k.startswith(("UA_cond", "UA_subcool", "UA_evap", "UA_steam2", "steam2_on", "T_steam2", "preheat_subcool_pct", "dPK_", "size_"))}   # saved before the exchanger losses and the second steam level
     o2 = run_cases_js(f"console.log(JSON.stringify(cleanInputs({json.dumps(old)})));")
     assert (o2["UA_cond_W_K"], o2["UA_subcool_W_K"], o2["UA_evap_W_K"], o2["preheat_subcool_pct"]) == (0, 0, 0, 0)
     assert (o2["dPK_cond"], o2["dPK_subcool"], o2["dPK_evap"]) == (0, 0, 0)
+    assert (o2["size_by"], o2["size_kW"], o2["size_m3h"]) == ("one", 500, 500)      # saved before sizing: one compressor
+
+
+def test_case_sizing_goes_to_the_model():
+    o = run_cases_js("const base = %s; const cfg = by => caseCfg(Object.assign({}, base, {size_by: by}));"
+                     "console.log(JSON.stringify({one: cfg('one'), duty: cfg('steam_duty'), swept: cfg('swept_volume'),"
+                     " rows: INPUT_ROWS.map(r => r[0]), res: RESULT_ROWS.map(r => r[0]),"
+                     " shown: ['one', 'steam_duty', 'swept_volume'].map(by => ['size_by', 'size_kW', 'size_m3h'].map(k => inputValue(Object.assign({}, base, {size_by: by}), k))),"
+                     " summary: caseSummary(base)}));" % json.dumps(INPUTS))
+    pick = lambda c: {k: c.get(k) for k in ("n_compressors", "steam_duty_kW", "swept_volume_m3h")}
+    assert pick(o["one"]) == {"n_compressors": 1, "steam_duty_kW": None, "swept_volume_m3h": None}
+    assert pick(o["duty"]) == {"n_compressors": None, "steam_duty_kW": 250, "swept_volume_m3h": None}
+    assert pick(o["swept"]) == {"n_compressors": None, "steam_duty_kW": None, "swept_volume_m3h": 400}
+    assert {"size_by", "size_kW", "size_m3h"} <= set(o["rows"]) and {"n_compressors", "swept_volume_m3h"} <= set(o["res"])
+    assert o["shown"] == [["one compressor", "–", "–"], ["steam duty", 250, "–"], ["swept volume", "–", 400]]
+    assert o["summary"].endswith(" · for 250 kW steam")
 
 
 def test_untrusted_inputs_are_cleaned():
     o = run_cases_js(
         "const bad = Object.assign({}, %s, {comps: [['Propane', 150], ['NotAFluid', 10], ['Isopentane', -5]], basis: 'x',"
-        " compressor: 'nope', T_steam: 500, compressor_Hz: 5, extra: '<script>'});"
+        " compressor: 'nope', T_steam: 500, compressor_Hz: 5, extra: '<script>', size_by: 'lots', size_kW: -3, size_m3h: 'x'});"
         "const c = cleanInputs(bad); let e1 = null, e2 = null;"
         "try { cleanInputs({comps: [['NotAFluid', 100]]}); } catch (e) { e1 = e.message; }"
         "try { cleanInputs(Object.assign({}, bad, {T_source: 'abc'})); } catch (e) { e2 = e.message; }"
@@ -58,13 +75,14 @@ def test_untrusted_inputs_are_cleaned():
     c = o["c"]
     assert c["comps"] == [["Propane", 100], ["Isopentane", 0]] and c["basis"] == "mass" and c["compressor"] == "Recip-M"
     assert c["T_steam"] == 180 and c["compressor_Hz"] == 30 and "extra" not in c
+    assert (c["size_by"], c["size_kW"], c["size_m3h"]) == ("one", 1, 500)
     assert "no known refrigerant" in o["e1"] and "T_source is missing" in o["e2"]
 
 
 def test_summary_and_rows():
     o = run_cases_js("const r = {COP: 3.7, Q_heat_kW: 50, Q_cond_kW: 32, Q_subcool_kW: 18, W_electric_kW: 13.5, P_cond_bar: 24,"
                      " P_evap_bar: 5, PR: 4.8, T_discharge: 130, eta_is_overall: 0.69, eta_vol: 0.79, m_dot_kgs: 0.14,"
-                     " m_water_kgs: 0.28, VHC: 4.05, rho_suction_kgm3: 18.9, V_suction_m3h: 26.7, V_discharge_m3h: 5.1, in_envelope: true};"
+                     " m_water_kgs: 0.28, VHC: 4.05, rho_suction_kgm3: 18.9, V_suction_m3h: 26.7, V_discharge_m3h: 5.1, in_envelope: true, n_compressors: 2, swept_volume_m3h: 112.5};"
                      "console.log(JSON.stringify({s: summarize(r), keys: RESULT_ROWS.map(x => x[0]), max: MAX_COMPARE,"
                      " colors: CASE_COLORS, sweeps: Object.keys(SWEEPS)}));")
     s = o["s"]
