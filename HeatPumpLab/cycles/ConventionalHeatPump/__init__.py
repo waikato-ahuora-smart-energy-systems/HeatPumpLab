@@ -15,7 +15,20 @@ from .compressor_curves import (
     in_envelope,
 )
 from .water_steam import saturation as water_saturation, steam_from_feedwater
-from .compressor_data import DISPLACEMENT_50HZ_M3H, R600A_COEFFICIENTS, R600A_ENVELOPE, recip_models, recip_r600a
+from .compressor_data import (
+    DISPLACEMENT_50HZ_M3H,
+    SCALED_DATA,
+    SCALED_DISPLACEMENT_50HZ_M3H,
+    R600A_COEFFICIENTS,
+    R600A_ENVELOPE,
+    compressor_map,
+    compressor_models,
+    recip_scaled,
+    scaled_base,
+    scaled_models,
+    recip_models,
+    recip_r600a,
+)
 from .density_basis import (
     R600A_SAT_VAPOUR,
     R600A_SUCTION_15K,
@@ -60,6 +73,13 @@ __all__ = [
     "water_saturation",
     "recip_models",
     "DISPLACEMENT_50HZ_M3H",
+    "SCALED_DATA",
+    "SCALED_DISPLACEMENT_50HZ_M3H",
+    "compressor_map",
+    "compressor_models",
+    "recip_scaled",
+    "scaled_base",
+    "scaled_models",
     "en12900_polynomial",
     "fit_en12900",
     "in_envelope",

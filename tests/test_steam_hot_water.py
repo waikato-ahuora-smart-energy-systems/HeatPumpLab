@@ -8,6 +8,7 @@ exchanger), the water flow, the failure messages, the equivalence with the direc
 dT_subcool specification, and the browser model against Python.
 """
 import json
+import math
 import shutil
 import subprocess
 import tempfile
@@ -571,3 +572,28 @@ def test_subcooler_loss_larger_than_its_duty_fails():
     comp = EfficiencyCurve(eta_is=0.7, motor_eff=0.9, displacement_m3h=56.25)
     res = steam_model(Q_heat_kW=None, loss_UA_kWK=0.0, compressor=comp, loss_UA_subcool_kWK=0.5).solve()
     assert not res.success and "no hot water" in res.message
+
+
+@pytest.mark.parametrize("model", ["Recip-42.81", "Recip-127.52", "Recip-244.78"])
+def test_browser_sizing_on_a_scaled_size(model):
+    """Every sizing mode on a catalogue size (nearest map): whole compressors, rounded up, the same in Python and the browser."""
+    from HeatPumpLab.cycles.ConventionalHeatPump import SCALED_DISPLACEMENT_50HZ_M3H, recip_scaled
+    disp = SCALED_DISPLACEMENT_50HZ_M3H[model]
+    base = WATER | {"dT_superheat": 5.0}
+    py = lambda **kw: steam_model(**kw, Q_heat_kW=None, loss_UA_kWK=0.0,
+                                  compressor=recip_scaled(model, basis="temperature")).solve().report
+    unit = py()["steam_duty_kW"]
+    cases = [dict(), dict(n_compressors=2), dict(steam_duty_kW=3 * unit), dict(steam_duty_kW=3 * unit * (1 + 1e-6)),
+             dict(steam_duty_kW=1000.0), dict(swept_volume_m3h=1000.0), dict(swept_volume_m3h=5 * disp),
+             dict(swept_volume_m3h=1000.0, compressor_Hz=60.0)]
+    want = [1, 2, 3, 4, math.ceil(1000.0 / unit), math.ceil(1000.0 / disp), 5, math.ceil(1000.0 / (1.2 * disp))]
+    out = node_toy("const cases = %s; const base = %s; const comp = S.compressorMap(%s, {map_basis: 'temperature'});"
+                   "console.log(JSON.stringify(cases.map(c => S.solve(toy, Object.assign({}, base, c), comp, 0.0).report)));"
+                   % (json.dumps(cases), json.dumps(base), json.dumps(model)))
+    for c, n, js in zip(cases, want, out):
+        r = py(**c)
+        assert r["n_compressors"] == js["n_compressors"] == n, (c, r["n_compressors"], js["n_compressors"])
+        for k in ("swept_volume_m3h", "steam_duty_kW", "Q_heat_kW", "W_electric_kW", "COP"):
+            assert js[k] == pytest.approx(r[k], rel=1e-8), (c, k)
+        assert js["limit_flags"] == r["limit_flags"]
+        assert r["swept_volume_m3h"] == pytest.approx(n * disp * (c.get("compressor_Hz", 50.0) / 50.0))

@@ -136,3 +136,14 @@ def test_order_by():
     assert o["p"] == ["c", "a", "b", "d"]                    # lowest max pressure first
     assert o["m"] == ["c", "a", "b", "d"]                    # neither better: highest first
     assert o["opts"][:3] == ["", "name", "COP"] and "P_discharge_bar" in o["opts"]
+
+
+def test_case_on_a_scaled_size():
+    """A case saved on a larger catalogue size keeps it, and its model run uses that swept volume."""
+    o = run_cases_js("const inp = cleanInputs(Object.assign({}, %s, {compressor: 'Recip-127.52',"
+                     " size_by: 'swept_volume', size_m3h: 400}));"
+                     "const comp = SGHP.compressorMap(inp.compressor);"
+                     "console.log(JSON.stringify({c: inp.compressor, disp: comp.displacement_m3h, eff: comp.efficiency_from,"
+                     " summary: caseSummary(inp), cfg: caseCfg(inp).swept_volume_m3h}));" % json.dumps(INPUTS))
+    assert o["c"] == "Recip-127.52" and o["disp"] == 127.52 and o["eff"] == "Recip-L"
+    assert "Recip-127.52" in o["summary"] and o["cfg"] == 400
