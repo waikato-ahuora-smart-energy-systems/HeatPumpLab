@@ -42,15 +42,16 @@ def restore_search(result):
     epoch = start + ((len(result['records']) - start) // REFRESH_EVERY) * REFRESH_EVERY
     baseline = dict(records=result['records'][:epoch], kernel_state=result.get('kernel_state'),
                     mean_state=result.get('mean_state'))
+    metadata = result.get('metadata', {})
     search = LocalParetoSearch(baseline, 128, seed=phase['seed'] + 104729 * (epoch-start),
-                              fixed_comp_frac=result.get('metadata', {}).get('fixed_comp_frac'),
-                              max_lift=max_lift_for(result.get('metadata', {})),
-                              components=len(result.get('metadata', {}).get('components') or [0, 0]),
-                              min_fraction=result.get('metadata', {}).get('min_component_fraction', 0.))
+                              fixed_comp_frac=metadata.get('fixed_comp_frac'),
+                              max_lift=max_lift_for(metadata),
+                              components=len(metadata.get('components') or [0, 0]),
+                              min_fraction=metadata.get('min_component_fraction', 0.),
+                              split_bounds=metadata.get('split_bounds'),
+                              pmax_reference=metadata.get('pmax_reference_MPa'))
     for record in result['records'][epoch:]:
-        search.tell(record['x'], record['COP'], record['VHC_MJ_per_m3'],
-                    record['success'] and not record.get('validation_rejected'),
-                    record.get('constraint_margins'))
+        tell_record(search, record)
     saved = result.get('local128_state', {})
     if saved.get('epoch_start') == epoch:
         key = lambda k: int(k) if str(k).lstrip('-').isdigit() else k
@@ -59,11 +60,29 @@ def restore_search(result):
     return search, epoch
 
 
+def tell_record(search, record):
+    """Pass one journal record to a search (COP, VHC and, for a pressure objective, Pmax)."""
+    search.tell(record['x'], record['COP'], record['VHC_MJ_per_m3'],
+                record['success'] and not record.get('validation_rejected'),
+                record.get('constraint_margins'), pmax=record.get('Pmax_MPa'))
+
+
 def front_indices(values):
-    """Maximise two finite positive objectives; keep exact duplicate optima."""
+    """Maximise finite positive objectives; keep exact duplicate optima.
+
+    Two objectives use the original sort-and-sweep; more use a pairwise dominance check.
+    """
     y = np.asarray(values, dtype=float)
     if not len(y):
         return []
+    if y.shape[1] > 2:
+        valid = np.flatnonzero(np.isfinite(y).all(1) & (y > 0).all(1))
+        front = []
+        for i in sorted(valid, key=lambda i: tuple(-y[i])):
+            # Earlier rows (lexicographically larger) are the only possible dominators.
+            if not any((y[j] >= y[i]).all() and (y[j] > y[i]).any() for j in front):
+                front.append(int(i))
+        return front
     valid = np.flatnonzero(np.isfinite(y).all(1) & (y > 0).all(1))
     order = sorted(valid, key=lambda i: (-y[i, 0], -y[i, 1]))
     best_v, best_c, front = -np.inf, -np.inf, []
@@ -78,7 +97,16 @@ def front_indices(values):
 
 
 def hypervolume(values):
-    y = np.asarray(values)
+    """Dominated hypervolume above the zero reference point."""
+    y = np.asarray(values, dtype=float)
+    if y.ndim == 2 and y.shape[1] > 2:
+        from botorch.utils.multi_objective.hypervolume import Hypervolume
+        front = front_indices(y)
+        if not front:
+            return 0.
+        m = y.shape[1]
+        return float(Hypervolume(torch.zeros(m, dtype=torch.double)).compute(
+            torch.tensor(y[front], dtype=torch.double)))
     indices = sorted(front_indices(y), key=lambda i: y[i, 1])
     previous, result = 0., 0.
     for i in indices:
@@ -91,7 +119,7 @@ def _stratum(x):
     return 'rhx1_zero' if x[0] <= 1e-9 else ('rhx2_zero' if x[1] <= 1e-9 else 'interior')
 
 
-def choose_anchors(records, count=6):
+def choose_anchors(records, count=6, pmax_reference=None):
     """Pick local-region centres: one per zero-lift face, the rest spread along the front.
 
     The face anchors use each face's own nondominated set, so a branch of the
@@ -109,10 +137,21 @@ def choose_anchors(records, count=6):
     If fewer than `count` mixed designs are on the overall front, the next
     nondominated layers of the mixed designs fill the shortfall. A ValueError
     is raised only when there are fewer than `count` successful mixed designs.
+
+    With ``pmax_reference`` (MPa) the front is the three-objective one (COP, VHC,
+    pmax_reference - Pmax). For a pure-fluid search (one component) every design counts as
+    "mixed" here, since there is no pure-fluid edge to keep regions away from.
     """
-    values = np.asarray([[r['COP'], r['VHC_MJ_per_m3']] if r['success'] and
-                         not r.get('validation_rejected') else [0., 0.] for r in records])
-    mixed = np.array([max(r['x'][3:]) <= .99 for r in records])
+    def objectives(r):
+        if not r['success'] or r.get('validation_rejected'):
+            return [0., 0.] if pmax_reference is None else [0., 0., 0.]
+        if pmax_reference is None:
+            return [r['COP'], r['VHC_MJ_per_m3']]
+        pmax = r.get('Pmax_MPa')
+        return [r['COP'], r['VHC_MJ_per_m3'], pmax_reference-pmax if pmax is not None else 0.]
+    values = np.asarray([objectives(r) for r in records], dtype=float)
+    pure_search = bool(records) and len(records[0]['x']) == 4
+    mixed = np.array([pure_search or max(r['x'][3:]) <= .99 for r in records])
     front = [i for i in front_indices(values) if mixed[i]]
     if len(front) < count:
         # Pure-fluid designs can dominate all but a few mixed designs (e.g. Neopentane
@@ -142,7 +181,8 @@ def choose_anchors(records, count=6):
         choice = sub[int(np.argmax(gap))]
         if choice not in selected:
             selected.append(choice)
-    for i in (front[int(np.argmax(values[front, 0]))], front[int(np.argmax(values[front, 1]))]):
+    ends = [front[int(np.argmax(values[front, k]))] for k in range(values.shape[1])]
+    for i in ends:
         if i not in selected and len(selected) < count:
             selected.append(i)
     while len(selected) < count:
@@ -162,18 +202,17 @@ class LocalParetoSearch(ParetoBOSearch):
     """
 
     def __init__(self, baseline, subset_size, seed=20260911, radius=.05, *, fixed_comp_frac=None,
-                 max_lift=None, components=2, min_fraction=0.):
+                 max_lift=None, components=2, min_fraction=0., split_bounds=None, pmax_reference=None):
         if max_lift is None:
             max_lift = max_lift_for({})
         super().__init__(max_lift, seed, fixed_comp_frac=fixed_comp_frac, components=components,
-                         min_fraction=min_fraction)
+                         min_fraction=min_fraction, split_bounds=split_bounds, pmax_reference=pmax_reference)
         self.subset_size = subset_size
         self.radius = radius
-        self.anchor_indices = choose_anchors(baseline['records'])
+        self.anchor_indices = choose_anchors(baseline['records'], pmax_reference=self.pmax_reference)
         self.centres = np.asarray([self.encode(baseline['records'][i]['x']) for i in self.anchor_indices])
         for r in baseline['records']:
-            self.tell(r['x'], r['COP'], r['VHC_MJ_per_m3'], r['success'] and not r.get('validation_rejected'),
-                      r.get('constraint_margins'))
+            tell_record(self, r)
         self.baseline_count = len(self.x)
         self.states = {}
         self.global_seed_state = (baseline.get('kernel_state'), baseline.get('mean_state'))

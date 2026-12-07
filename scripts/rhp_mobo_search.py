@@ -1,4 +1,9 @@
-"""COP/total-VHC Bayesian optimisation with optional fixed compressor split."""
+"""COP/total-VHC Bayesian optimisation with optional fixed compressor split.
+
+Optionally a third objective, the maximum cycle pressure (minimised): pass ``pmax_reference``
+(MPa) and the search maximises (COP, VHC, pmax_reference - Pmax) against a zero reference point.
+Pure fluids are searched with ``components=1``.
+"""
 
 import warnings
 
@@ -13,7 +18,8 @@ from botorch.fit import fit_gpytorch_mll
 from botorch.models import SingleTaskGP
 from botorch.optim import optimize_acqf
 from botorch.sampling.normal import SobolQMCNormalSampler
-from botorch.utils.multi_objective.box_decompositions.non_dominated import NondominatedPartitioning
+from botorch.utils.multi_objective.box_decompositions.non_dominated import (
+    FastNondominatedPartitioning, NondominatedPartitioning)
 from gpytorch.mlls import ExactMarginalLogLikelihood
 from scipy.spatial.distance import cdist
 from scipy.stats import qmc
@@ -40,10 +46,12 @@ class FeasibilityWeightedLogEHVI(AcquisitionFunction):
         if numerical_failure is None:
             numerical_failure = ~success
         self.register_buffer("numerical_failure", numerical_failure)
-        ref = torch.zeros(2, dtype=torch.double)
+        ref = torch.zeros(values.shape[-1], dtype=torch.double)
+        # The exact partitioning is slow above two objectives; the fast one gives the same boxes.
+        partitioning = (NondominatedPartitioning if values.shape[-1] == 2 else FastNondominatedPartitioning)(
+            ref_point=ref, Y=values)
         self.acquisition = qLogExpectedHypervolumeImprovement(
-            model=model, ref_point=ref.tolist(),
-            partitioning=NondominatedPartitioning(ref_point=ref, Y=values),
+            model=model, ref_point=ref.tolist(), partitioning=partitioning,
             sampler=SobolQMCNormalSampler(torch.Size([mc_samples]), seed=seed))
         self.register_buffer("history", history)
         self.register_buffer("success", success)
@@ -62,10 +70,11 @@ class FeasibilityWeightedLogEHVI(AcquisitionFunction):
 
 # Anchor compositions (first n-1 mass fractions) for the initial design.
 ANCHOR_COMPOSITIONS = {
+    1: [[]],
     2: [[f] for f in (0., .25, .5, .75, 1.)],
     3: [[1., 0.], [0., 1.], [0., 0.], [.5, .5], [.5, 0.], [0., .5], [1/3, 1/3]],
 }
-FACE_COMPOSITIONS = {2: [[.25], [.75]], 3: [[.4, .3], [.2, .4]]}
+FACE_COMPOSITIONS = {1: [[]], 2: [[.25], [.75]], 3: [[.4, .3], [.2, .4]]}
 
 
 class ParetoBOSearch:
@@ -79,19 +88,36 @@ class ParetoBOSearch:
     are w_i = m + (1 - n*m) * z_i, so the encoded simplex (including its vertices and edges,
     which the anchors and boundary proposals use) maps onto w_i >= m. m = 0 is the original
     search.
+
+    ``split_bounds`` (lo, hi) is the compressor-2 power-fraction range (default
+    COMP2_POWER_FRAC_BOUNDS). ``pmax_reference`` (MPa) adds the maximum cycle pressure as a
+    third, minimised objective, stored as pmax_reference - Pmax; designs at or above the
+    reference add no hypervolume. ``components=1`` searches a pure fluid (lifts and split only).
     """
 
-    def __init__(self, max_lift, seed=20260910, *, fixed_comp_frac=None, components=2, min_fraction=0.):
+    def __init__(self, max_lift, seed=20260910, *, fixed_comp_frac=None, components=2, min_fraction=0.,
+                 split_bounds=None, pmax_reference=None):
         torch.set_num_threads(1)
         if fixed_comp_frac is not None and (not np.isfinite(fixed_comp_frac) or not .1 <= fixed_comp_frac <= .9):
             raise ValueError('fixed_comp_frac must be finite and between 0.1 and 0.9')
         self.fixed_comp_frac = None if fixed_comp_frac is None else float(fixed_comp_frac)
         if int(components) not in ANCHOR_COMPOSITIONS:
-            raise ValueError('Binary and ternary mixtures are supported')
+            raise ValueError('Pure fluids, binary and ternary mixtures are supported')
         self.components = int(components)
         self.min_fraction = float(min_fraction)
-        if not 0. <= self.min_fraction < 1./self.components:
+        if self.components == 1:
+            if self.min_fraction != 0.:
+                raise ValueError('min_fraction must be 0 for a pure fluid')
+        elif not 0. <= self.min_fraction < 1./self.components:
             raise ValueError(f'min_fraction must be in [0, 1/{self.components})')
+        lo, hi = COMP2_POWER_FRAC_BOUNDS if split_bounds is None else split_bounds
+        if not (np.isfinite([lo, hi]).all() and 0. <= lo < hi <= 1.):
+            raise ValueError('split_bounds must satisfy 0 <= lo < hi <= 1')
+        self.split_bounds = (float(lo), float(hi))
+        if pmax_reference is not None and not (np.isfinite(pmax_reference) and pmax_reference > 0):
+            raise ValueError('pmax_reference must be a positive pressure in MPa')
+        self.pmax_reference = None if pmax_reference is None else float(pmax_reference)
+        self.objectives = 2 if self.pmax_reference is None else 3
         self.dimension = (3 if self.fixed_comp_frac is None else 2)+self.components-1
         self.comp = np.arange(self.dimension-self.components+1, self.dimension)
         self.max_lift = float(max_lift)
@@ -119,7 +145,7 @@ class ParetoBOSearch:
         else:
             anchors = [[0., 0.]+z for z in compositions]
             anchors += [[a, b]+z for a, b in faces for z in mixed]
-        size = 32 if self.components == 2 else len(anchors)+16
+        size = 32 if self.components <= 2 else len(anchors)+16
         sobol = self._admissible(qmc.Sobol(self.dimension, scramble=True, seed=seed).random_base2(7))
         self.initial = np.asarray(anchors+sobol[:size-len(anchors)].tolist())
 
@@ -148,7 +174,7 @@ class ParetoBOSearch:
         z = self.composition(u[self.comp])
         if self.fixed_comp_frac is not None:
             return np.asarray([100*u[0], 100*u[1], self.fixed_comp_frac]+z)
-        lo, hi = COMP2_POWER_FRAC_BOUNDS
+        lo, hi = self.split_bounds
         return np.asarray([100*u[0], 100*u[1], lo+(hi-lo)*u[2]]+z)
 
     def encode(self, x):
@@ -160,10 +186,11 @@ class ParetoBOSearch:
             if not np.isclose(x[2], self.fixed_comp_frac, rtol=0, atol=1e-12):
                 raise ValueError('Observation does not match fixed_comp_frac')
             return np.asarray([x[0]/100, x[1]/100]+z)
-        lo, hi = COMP2_POWER_FRAC_BOUNDS
+        lo, hi = self.split_bounds
         return np.asarray([x[0]/100, x[1]/100, (x[2]-lo)/(hi-lo)]+z)
 
-    def tell(self, x, cop, vhc, success, margins=None):
+    def tell(self, x, cop, vhc, success, margins=None, pmax=None):
+        """Record one evaluation; ``pmax`` (MPa) is required when the search has a pressure objective."""
         u = self.encode(x)
         self.pending = [p for p in self.pending if np.linalg.norm(np.subtract(p, u)) > 1e-9]
         # Encoding a physically valid boundary point can add a few ulps. This
@@ -174,8 +201,12 @@ class ParetoBOSearch:
             raise ValueError("Duplicate observation")
         valid = bool(success and cop is not None and vhc is not None
                      and np.isfinite([cop, vhc]).all() and min(cop, vhc) > 0)
+        values = [cop, vhc]
+        if self.pmax_reference is not None:
+            valid = bool(valid and pmax is not None and np.isfinite(pmax) and pmax > 0)
+            values.append(self.pmax_reference-pmax if valid else 0.)
         self.x.append(u.tolist())
-        self.y.append([float(cop), float(vhc)] if valid else [0., 0.])
+        self.y.append([float(v) for v in values] if valid else [0.]*self.objectives)
         self.success.append(valid)
         self.margins.append(aggregate_margins(margins))
 
