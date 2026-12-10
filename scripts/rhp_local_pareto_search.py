@@ -157,9 +157,13 @@ def choose_anchors(records, count=6, pmax_reference=None):
         # Pure-fluid designs can dominate all but a few mixed designs (e.g. Neopentane
         # ternaries, where one evaluation removed five mixed front points at a refresh).
         # Top up from successive nondominated layers of the mixed designs alone.
-        remaining = [i for i in range(len(records)) if mixed[i] and values[i, 0] > 0 and i not in front]
+        # Only designs with every objective positive can join a layer; a design at or above
+        # the pressure reference never can, and would otherwise leave an empty layer forever.
+        remaining = [i for i in range(len(records)) if mixed[i] and (values[i] > 0).all() and i not in front]
         while len(front) < count and remaining:
             layer = [remaining[k] for k in front_indices(values[remaining])]
+            if not layer:
+                break
             front += layer
             remaining = [i for i in remaining if i not in layer]
     if len(front) < count:
