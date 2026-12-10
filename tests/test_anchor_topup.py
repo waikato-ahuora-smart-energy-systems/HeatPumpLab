@@ -38,3 +38,27 @@ RUN = Path('results/RHPfixed200_v24/Butane_Isopentane_Neopentane/result.json')
 def test_failed_neopentane_refresh_now_has_six_anchors():
     records = json.loads(RUN.read_text())['records'][:406]
     assert len(choose_anchors(records)) == 6
+
+
+def pressured(cop, vhc, pmax, comp=(.5, .5)):
+    return dict(record(cop, vhc, list(comp)), Pmax_MPa=pmax)
+
+
+def test_designs_above_the_pressure_reference_raise_instead_of_looping():
+    """Pure CO2 at 125-200 C: every design is above 8 MPa, so there is no front at all."""
+    records = [pressured(2.9-.01*k, 1.5+.02*k, 15.+.1*k, comp=(1.,)) for k in range(40)]
+    for r in records:
+        r['x'] = r['x'][:4]
+    with pytest.raises(ValueError, match='Too few mixed-fluid'):
+        choose_anchors(records, pmax_reference=8.)
+
+
+def test_top_up_stops_when_only_high_pressure_designs_remain():
+    below = [pressured(2.6-.05*k, 1.2+.1*k, 3.+.5*k) for k in range(3)]
+    above = [pressured(2.5-.02*k, 1.0+.1*k, 9.+k) for k in range(10)]
+    with pytest.raises(ValueError, match='Too few mixed-fluid'):
+        choose_anchors(below+above, pmax_reference=8.)
+    # With enough designs below the reference the high-pressure ones are simply ignored.
+    below += [pressured(2.3-.03*k, 1.0+.08*k, 2.+.4*k) for k in range(6)]
+    anchors = choose_anchors(below+above, pmax_reference=8.)
+    assert len(anchors) == 6 and all(i < len(below) for i in anchors)
