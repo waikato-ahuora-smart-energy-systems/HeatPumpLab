@@ -25,6 +25,15 @@ __all__ = ["set_rhp_model"]
 #######################################################################################################
 
 
+def _superheater_outlet_temperature(hp, finite_source: bool) -> float:
+    """Superheater outlet: the source inlet less the approach, optionally capped at dew point + dT_superheat_max."""
+    t_out = hp.T_source_in - (hp.dTmin_evap if finite_source else hp.dTmin_rhx)
+    cap = getattr(hp, "dT_superheat_max", None)
+    if cap is not None:
+        t_out = min(t_out, hp.evap_sup.sink_in.temperature + float(cap))
+    return t_out
+
+
 def set_rhp_model(hp: RecuperativeHP) -> RecuperativeHP:
     """Populate the heat pump instance with components, streams, and logic."""
     hp = _get_RecuperativeHP_structure(hp)
@@ -46,6 +55,10 @@ def set_rhp_model(hp: RecuperativeHP) -> RecuperativeHP:
 
 def _check_input_param_feasibility(hp: RecuperativeHP):
     """Return True when the provided design knobs represent a feasible case."""
+    if getattr(hp, "T_source_out", None) is not None and not (
+        hp.T_source_out < hp.T_source_in and hp.dTmin_evap > 0.0
+    ):
+        return False
     return (
         (hp.T_air_tar - hp.T_air_inlet) * 2 / 3
         >= hp.dT_rhx1_cold + hp.dT_rhx2_cold + hp.dT_rhx3_cold
@@ -220,6 +233,7 @@ def _get_RecuperativeHP_streams(hp: RecuperativeHP) -> RecuperativeHP:
         name="Source out",
         pp_instance="src",
     )
+    finite_source = getattr(hp, "T_source_out", None) is not None
     hp.Tref_evap_outlet = getattr(hp, "Tref_evap_outlet", hp.Tref_evap_inlet)
     hp.evap_sup.sink_in.props_in_ab(
         input_str="TQ",
@@ -231,7 +245,7 @@ def _get_RecuperativeHP_streams(hp: RecuperativeHP) -> RecuperativeHP:
     hp.evap_sup.sink_out.props_in_ab(
         input_str="PT",
         prop1=P_L,
-        prop2=(hp.T_source_in - hp.dTmin_rhx),
+        prop2=_superheater_outlet_temperature(hp, finite_source),
         name="Superheater sink outlet",
     )
     temp_ref_out = hp.evap_sup.sink_out

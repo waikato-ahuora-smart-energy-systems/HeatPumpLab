@@ -22,6 +22,7 @@ from ._evaporator_alignment import (
 from ._metrics import populate_full_metrics, populate_objective_metrics
 from ._cycle_analysis import InvalidSinkStateError
 from ._fluid_policy import uses_band_pressure_targeting
+from ._finite_source import finalise_finite_source, uses_finite_source
 
 if TYPE_CHECKING:
     from ...common import BaseHeatPump
@@ -129,6 +130,15 @@ def _solve_case(hp: BaseHeatPump) -> CycleFailure | None:
                 failure = align_evaporator_inlet_temperature(hp)
                 if failure is not None:
                     return failure
+
+        if uses_finite_source(hp) and cycle_has_converged(hp):
+            hp.solve_stage = "finite_source"
+            finalise_finite_source(hp)
+            if hp.evap_min_approach < hp.dTmin_evap - 0.1:
+                return CycleFailure(
+                    "Evaporator approach to the finite source is below dTmin_evap.",
+                    {"evaporator_approach_shortfall": hp.dTmin_evap - hp.evap_min_approach},
+                )
 
         hp.solve_stage = "performance_metrics"
         if fixed_pressure_objective:
