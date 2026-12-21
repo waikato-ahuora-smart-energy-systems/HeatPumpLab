@@ -43,6 +43,11 @@ class BaseHeatPump:
     T_source_in: float = 40.0
     Tref_evap_inlet: float = 10.0
     Tref_evap_outlet: float = 10.0
+    # Finite-flow source: None keeps the isothermal source and the fixed evaporator inlet temperature.
+    T_source_out: float | None = None
+    dTmin_evap: float = 5.0
+    # Optional cap on suction superheat in the source-side superheater (K above the dew point); None = no cap.
+    dT_superheat_max: float | None = None
     motor_eff: float = 1.0
     ihx_on: int = 1
     P_H_est: float = 0.0
